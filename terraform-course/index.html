@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Terraform PRO</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://developer.hashicorp.com/terraform/docs" target="_blank">Terraform docs ↗</a>
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs" target="_blank">AWS provider ↗</a>
+  <a href="https://docs.aws.amazon.com/" target="_blank">AWS docs ↗</a>
+  <a href="https://sre.google/books/" target="_blank">SRE books ↗</a>
+</header>
+<main>
+  <h1>Terraform PRO</h1>
+  <p class="subtitle">Infrastructure as code on AWS, for an engineer who already knows distributed systems, containers and CI, but hasn't built cloud infrastructure with code. 12 units, about 45 hours. The labs build one real project: a monitored Go service with its network, compute, IAM, deploy pipeline, dashboards and SLO alerts all in Terraform.</p>
+
+  <div class="objectives">
+    <p><strong>How each unit works</strong></p>
+    <ol>
+      <li><strong>Lesson.</strong> The Terraform and AWS ideas the unit needs, with the reasons behind them. Every AWS service is explained the first time it appears. Each lesson has a <em>"What they mean when they say…"</em> box that decodes the phrases you'll hear in interviews and design reviews.</li>
+      <li><strong>Quiz.</strong> 8 to 10 questions, mostly "what happens when…". Pass with 80% or more before you move on.</li>
+      <li><strong>Project</strong>, in two parts:
+        <ul>
+          <li><strong>Lab.</strong> Add one piece to your repo, <code>terraform-aws-slo-service</code>, apply it to your AWS account, check it works, and destroy it. Each unit's <code>solution/</code> folder is the repo as it should look at the end of that unit.</li>
+          <li><strong>Interview drill.</strong> One question against a timer, answered out loud. Then score yourself on a rubric and read the model answer.</li>
+        </ul>
+      </li>
+    </ol>
+    <p><strong>The project at the end.</strong> A public GitHub repo with a README, an architecture diagram and decision records; remote state with locking; two environments built from shared modules; a pipeline that plans on pull requests and applies on merge with no stored AWS keys; an availability SLO with burn-rate alerts; and a game-day write-up. You can talk about every line of it in an interview, because you wrote it.</p>
+    <p><strong>Cost.</strong> Under 10 US dollars a month, and nothing when idle. A budget alarm comes before the first resource, every lab ends with <code>terraform destroy</code>, and from Unit 10 a nightly job destroys anything left running. See <a href="cost.html">Cost</a>.</p>
+    <p style="margin-bottom:0"><strong>Before Unit 1:</strong> work through <a href="lab-setup.html">Lab setup</a> (about 30 minutes, AWS account excluded; Unit 2 does that). The text was checked against Terraform 1.17.3 and the AWS provider 6.75.0.</p>
+  </div>
+
+  <div id="tiers"></div>
+
+  <p style="margin-top:3rem"><button class="btn ghost" id="reset">Reset all progress</button></p>
+</main>
+
+<script src="assets/units.js"></script>
+<script src="assets/course.js"></script>
+<script>renderIndex(document.getElementById("tiers"))</script>
+</body>
+</html>

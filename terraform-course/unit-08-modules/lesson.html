@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 8 · Modules</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://developer.hashicorp.com/terraform/language/modules" target="_blank">Modules ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/language/modules/sources" target="_blank">Module sources ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/language/tests" target="_blank">terraform test ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/language/tests/mocking" target="_blank">Mocks ↗</a>
+</header>
+<main>
+  <h1>Unit 8 · Modules</h1>
+  <p class="subtitle"><code>envs/dev</code> now holds about thirty resources in one flat folder. Before a second environment copies all of it, split it into two modules with a clear contract, move twenty-odd resources in state without destroying any, and put tests on the modules that run in seconds without AWS.</p>
+
+  <div class="objectives">
+    <strong>By the end of this unit you can:</strong>
+    <ul>
+      <li>Explain root and child modules, how values go in and out, and what a good module boundary looks like.</li>
+      <li>Use local, registry and git module sources, and pin module versions.</li>
+      <li>Refactor existing resources into modules with <code>moved</code> blocks so the plan shows no destroys.</li>
+      <li>Write <code>terraform test</code> files with <code>run</code> blocks, assertions, expected failures and mocked providers.</li>
+      <li>Decide when to use a public registry module and when to write your own.</li>
+    </ul>
+  </div>
+
+  <h2>1. What a module is</h2>
+  <p>Every folder of <code>.tf</code> files is a module. The one you run commands in is the <strong>root module</strong>; a module called from it with a <code>module</code> block is a <strong>child module</strong>.</p>
+<pre><code><span class="k">module</span> <span class="s">"network"</span> {
+  source = <span class="s">"../../modules/network"</span>     <span class="c"># where the code is</span>
+
+  name     = local.name                  <span class="c"># inputs: the child's variables</span>
+  vpc_cidr = var.vpc_cidr
+  az_count = var.az_count
+}
+
+<span class="k">module</span> <span class="s">"service"</span> {
+  source     = <span class="s">"../../modules/service"</span>
+  vpc_id     = module.network.vpc_id     <span class="c"># outputs: the child's output blocks</span>
+  subnet_ids = module.network.public_subnet_ids
+  ...
+}</code></pre>
+  <ul>
+    <li>A child's <strong>variables</strong> are its inputs; its <strong>outputs</strong> are all the caller can see. The caller can't reach inside: <code>module.network.aws_vpc.main.id</code> is not valid in an expression, only <code>module.network.vpc_id</code>.</li>
+    <li>Resources inside get addresses prefixed with the module: <code>module.network.aws_vpc.main</code>. That's what state, plans and <code>moved</code> blocks use.</li>
+    <li>The module block itself accepts <code>count</code>, <code>for_each</code>, <code>depends_on</code> and <code>providers</code> like a resource.</li>
+    <li>After adding or changing a module's <code>source</code>, run <code>terraform init</code> again: it installs modules as well as providers.</li>
+  </ul>
+
+  <h2>2. Drawing the boundary</h2>
+  <p>A module is worth having when it's a unit you'd reason about on its own, with a small interface. Here:</p>
+  <table>
+    <tr><th>Module</th><th>Inputs</th><th>Outputs</th><th>Owns</th></tr>
+    <tr><td><code>network</code></td><td>name, vpc_cidr, az_count</td><td>vpc_id, public_subnet_ids, azs, public_subnet_cidrs</td><td>VPC, gateway, subnets, routes, the emptied default security group</td></tr>
+    <tr><td><code>service</code></td><td>name, environment, vpc_id, subnet_ids, image, sizes, fault settings</td><td>url, cluster and service names, log group, ALB and target group ARN suffixes (Unit 11 needs them for metrics)</td><td>Log group, cluster, roles, task definition, ALB, target group, listener, service, <em>and both security groups</em></td></tr>
+  </table>
+  <p>The security groups moved into <code>service</code>: they describe how this service is reached, and a second service in the same network would want its own. A useful test of a boundary is "if I deleted this module's call, would anything else break?" Deleting <code>service</code> leaves a clean, empty network.</p>
+  <p>Rules that keep modules reusable:</p>
+  <ul>
+    <li><strong>No <code>provider</code> blocks in child modules.</strong> Providers are configured in the root and passed down implicitly. A module with its own provider block can't be used with <code>count</code> or <code>for_each</code> and can't be removed cleanly.</li>
+    <li><strong>Constrain providers loosely:</strong> modules say <code>version = "&gt;= 6.75, &lt; 7.0"</code> (what they work with); roots pin tightly with <code>~&gt;</code> and the lock file. Two modules with incompatible narrow pins make a root impossible to init.</li>
+    <li><strong>Validate inputs inside the module</strong>, where the knowledge is: the service module rejects fewer than two subnets (an ALB needs two zones) and names over 32 characters (the ALB name limit).</li>
+    <li><strong>Don't expose every argument.</strong> A variable for each setting turns the module into a second, worse copy of the provider. Expose what callers really vary; decide the rest inside.</li>
+    <li><strong>Don't nest deeply.</strong> Roots calling modules calling modules makes changes hard to trace. One level is plenty here.</li>
+  </ul>
+
+  <h2>3. Sources and versions</h2>
+  <table>
+    <tr><th>Source</th><th>Example</th><th>Versioned by</th></tr>
+    <tr><td>Local path</td><td><code>"../../modules/network"</code></td><td>The same commit as the caller</td></tr>
+    <tr><td>Terraform Registry</td><td><code>"terraform-aws-modules/vpc/aws"</code> with <code>version = "~&gt; 6.0"</code></td><td>The <code>version</code> argument</td></tr>
+    <tr><td>Git</td><td><code>"git::https://github.com/org/infra-modules.git//network?ref=v1.4.0"</code></td><td>The <code>ref</code>: a tag, or a commit hash for full immutability</td></tr>
+  </table>
+  <p>The double slash in a git source separates the repository from a sub-folder. Local paths are right when modules and callers live in one repo and change together, as here. When modules are shared across teams, they move to their own repo, are released with git tags, and every caller pins a tag. A tag can be moved; a commit hash can't. Teams that worry about that pin hashes and let Dependabot or Renovate propose upgrades.</p>
+  <p><strong>Public registry modules</strong> such as <code>terraform-aws-modules/vpc/aws</code> are well-tested and save time. They're also large (hundreds of inputs), so reading a plan becomes harder, and an upgrade can change many resources at once. Use them when they match what you need and you'll read their changelog on upgrades. Write your own when the need is small and specific, or when the module is how you show your understanding, as in this portfolio. Either way, a module from the internet is code you're running with your credentials: pin it and read it.</p>
+
+  <h2>4. Refactoring with moved blocks</h2>
+  <p>Moving <code>aws_vpc.main</code> into a module changes its address to <code>module.network.aws_vpc.main</code>. Unit 5 showed what that means without help: destroy and create. Here that would be the whole stack, with a new load balancer DNS name. So for every resource that moved:</p>
+<pre><code><span class="k">moved</span> {
+  from = aws_subnet.public                    <span class="c"># all for_each instances move together</span>
+  to   = module.network.aws_subnet.public
+}</code></pre>
+  <p>The refactor's goal is a plan with <strong>0 to add, 0 to change, 0 to destroy</strong> and a list of moves. Anything else means the module doesn't produce exactly the same resources: a tag differs, a name changed, an argument got a different default. Fix the module until the plan is clean, then apply. If you apply a refactor plan with changes in it, you apply a behaviour change that nobody reviewed as one.</p>
+  <p>Keep the blocks in a <code>moved.tf</code> file. They're harmless once applied and help anyone with an old copy of state; delete them when you're sure every state has been through them. Unit 9's prod environment is new, so it doesn't need them.</p>
+
+  <h2>5. terraform test</h2>
+  <p><code>terraform test</code> runs <code>.tftest.hcl</code> files (in the module folder or its <code>tests/</code> folder). Each file has <code>run</code> blocks; each <code>run</code> plans or applies the module with given variables and checks <code>assert</code> conditions.</p>
+<pre><code>mock_provider <span class="s">"aws"</span> {}                      <span class="c"># fake AWS: no credentials, nothing created</span>
+
+variables {
+  name       = <span class="s">"test-svc"</span>
+  subnet_ids = [<span class="s">"subnet-aaaa1111"</span>, <span class="s">"subnet-bbbb2222"</span>]
+  ...
+}
+
+run <span class="s">"health_check_and_deploys"</span> {
+  command = plan
+  assert {
+    condition     = aws_lb_target_group.app.health_check[0].path == <span class="s">"/healthz"</span>
+    error_message = <span class="s">"the load balancer must check /healthz"</span>
+  }
+}
+
+run <span class="s">"rejects_one_subnet"</span> {
+  command = plan
+  variables { subnet_ids = [<span class="s">"subnet-aaaa1111"</span>] }
+  expect_failures = [var.subnet_ids]          <span class="c"># the test passes only if this validation fails</span>
+}</code></pre>
+  <ul>
+    <li><code>command = apply</code> (the default) really creates resources and destroys them at the end of the file. With real AWS that's an integration test: slow and billed, but it proves the module works.</li>
+    <li><code>command = plan</code> with a <strong>mock provider</strong> (Terraform 1.7+) creates nothing and needs no credentials. The mock invents values for computed attributes. You can fix them where the invented value would break things: <code>mock_data</code> and <code>mock_resource</code> set defaults per type, <code>override_resource</code> and <code>override_data</code> set them for one address.</li>
+    <li>With mocks, you're testing <em>your logic</em> (wiring, conditionals, validations, policy contents), not AWS. Good targets: security invariants ("tasks accept nothing from an IP range"), behaviour that's easy to break in a refactor (health check path, circuit breaker), and every validation's failure case.</li>
+  </ul>
+  <p>The tests run in CI from Unit 10, in seconds.</p>
+
+  <div class="callout team">
+    <strong>What they mean when they say…</strong>
+    <dl>
+      <dt>Is the refactor a no-op?</dt>
+      <dd>Does the plan show only moves, zero adds, changes and destroys?</dd>
+      <dt>Bump the module.</dt>
+      <dd>Change the caller's <code>version</code> or <code>ref</code> to a newer release, read the changelog, read the plan.</dd>
+      <dt>Don't use the community module for that.</dt>
+      <dd>Often: too big for the need, too many inputs to review, or a past upgrade broke things. Sometimes just preference; ask which.</dd>
+      <dt>Thin wrapper module.</dt>
+      <dd>A module that passes every input straight to a resource. Usually a sign the boundary is wrong.</dd>
+      <dt>Does it have tests?</dt>
+      <dd><code>terraform test</code> with assertions on the contract, run in CI.</dd>
+    </dl>
+  </div>
+
+  <h2>Summary</h2>
+  <ul>
+    <li>Root module calls child modules; variables in, outputs out; addresses gain a <code>module.NAME.</code> prefix.</li>
+    <li>Good modules: small interface, own their security groups and validations, no provider blocks, loose provider constraints.</li>
+    <li>Sources: local path, registry with <code>version</code>, git with <code>?ref=</code>. Pin and read what you use.</li>
+    <li>Refactor with <code>moved</code> blocks until the plan is moves only.</li>
+    <li><code>terraform test</code> with mock providers checks your logic in seconds without AWS.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="../unit-07-deploy-service/project.html">← Unit 7</a>
+    <a class="btn" href="quiz.html">Quiz →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>trackLesson(8)</script>
+</body>
+</html>

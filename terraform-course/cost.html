@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cost · Terraform PRO</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://aws.amazon.com/elasticloadbalancing/pricing/" target="_blank">ELB pricing ↗</a>
+  <a href="https://aws.amazon.com/fargate/pricing/" target="_blank">Fargate pricing ↗</a>
+  <a href="https://aws.amazon.com/cloudwatch/pricing/" target="_blank">CloudWatch pricing ↗</a>
+  <a href="https://aws.amazon.com/vpc/pricing/" target="_blank">VPC pricing (public IPv4) ↗</a>
+</header>
+<main>
+  <h1>Cost</h1>
+  <p class="subtitle">What this course's labs cost, what keeps running when you think you're done, and how to check. The target is under 10 US dollars a month and nothing when idle.</p>
+
+  <div class="objectives">
+    <strong>The short version</strong>
+    <ul>
+      <li>An environment costs about <strong>5 US cents an hour</strong> while it runs (dev) or 7 cents (prod). Almost all of that is the load balancer.</li>
+      <li>Left running for a month by mistake, dev alone is about 38 dollars. That's why every lab ends with <code>make down</code>, and why Unit 10 adds a nightly teardown.</li>
+      <li>When idle, what remains (state bucket, image registry, budget, IAM) costs a few cents a month.</li>
+    </ul>
+  </div>
+
+  <h2>1. Prices this course uses</h2>
+  <p>On-demand prices for <code>ap-southeast-1</code> (Singapore), read from the AWS price list API in December 2026. Prices change; the pricing pages linked above are the source of truth.</p>
+  <table>
+    <tr><th>Item</th><th>Price</th><th>Used from</th></tr>
+    <tr><td>Application load balancer, per hour it exists</td><td>$0.0252</td><td>Unit 7</td></tr>
+    <tr><td>Load balancer capacity units (LCU), per LCU-hour used</td><td>$0.008 (a fraction of one LCU at lab traffic)</td><td>Unit 7</td></tr>
+    <tr><td>Public IPv4 address, per hour (the load balancer has one per zone; each task has one)</td><td>$0.005</td><td>Unit 7</td></tr>
+    <tr><td>Fargate ARM, per vCPU-hour</td><td>$0.04045</td><td>Unit 7</td></tr>
+    <tr><td>Fargate ARM, per GB-hour of memory</td><td>$0.00442</td><td>Unit 7</td></tr>
+    <tr><td>CloudWatch Logs ingestion, per GB</td><td>$0.70</td><td>Unit 7</td></tr>
+    <tr><td>CloudWatch Logs storage, per GB-month</td><td>$0.03</td><td>Unit 7</td></tr>
+    <tr><td>ECR storage, per GB-month</td><td>$0.10</td><td>Unit 3</td></tr>
+    <tr><td>CloudWatch alarm, per alarm metric per month (standard resolution)</td><td>$0.10</td><td>Unit 11</td></tr>
+    <tr><td>CloudWatch composite alarm, per month</td><td>$0.50</td><td>Unit 11</td></tr>
+  </table>
+  <p>Free or nearly free: VPCs, subnets, route tables, internet gateways and security groups; IAM; ECS itself (you pay for the Fargate tasks); SNS email for a handful of alerts; Parameter Store standard parameters; up to three CloudWatch dashboards; S3 storage for a few kilobytes of state.</p>
+
+  <h2>2. One environment, per hour</h2>
+  <table>
+    <tr><th>Part</th><th>dev</th><th>prod</th></tr>
+    <tr><td>Load balancer + its 2 public IPs</td><td>$0.0352</td><td>$0.0352</td></tr>
+    <tr><td>Task: 0.25 vCPU × $0.04045 + 0.5 GB × $0.00442</td><td>$0.0123</td><td>2 × $0.0123</td></tr>
+    <tr><td>Task public IP</td><td>$0.005</td><td>2 × $0.005</td></tr>
+    <tr><td><strong>Total</strong></td><td><strong>about $0.05</strong></td><td><strong>about $0.07</strong></td></tr>
+  </table>
+  <p>Alarms (from Unit 11) are priced per month: each environment has 14 alarm metrics and 2 composite alarms, $2.40 a month if they existed all month. They're destroyed with the environment, so you pay for a fraction. CloudWatch's free tier covers some alarm metrics; check your bill after the first week to see how it treats yours.</p>
+
+  <h2>3. What each lab leaves behind</h2>
+  <table>
+    <tr><th>Unit</th><th>Creates</th><th>After the lab</th></tr>
+    <tr><td>2</td><td>Budget (by hand)</td><td>Stays, free</td></tr>
+    <tr><td>3, 4</td><td>ECR repository</td><td>Destroyed</td></tr>
+    <tr><td>5</td><td>S3 state bucket</td><td>Stays on purpose (<code>prevent_destroy</code>). Pennies.</td></tr>
+    <tr><td>6</td><td>VPC, subnets, routes, security groups</td><td>Destroyed (free anyway)</td></tr>
+    <tr><td>7, 8</td><td>Load balancer, Fargate task, logs</td><td><strong>Destroy at the end of every session.</strong> This is where money goes.</td></tr>
+    <tr><td>9</td><td>Shared ECR repository in bootstrap</td><td>Stays. A few images, a few cents.</td></tr>
+    <tr><td>10</td><td>OIDC provider, CI roles; pipeline deploys dev (and prod if you approve)</td><td>Roles stay, free. Environments: destroyed nightly by <code>teardown.yml</code>, or sooner by you.</td></tr>
+    <tr><td>11</td><td>Alarms, dashboard, SNS topic</td><td>Destroyed with each environment</td></tr>
+    <tr><td>12</td><td>Boundary and deploy policies, admin token parameter</td><td>Policies stay, free. The parameter goes with its environment.</td></tr>
+  </table>
+  <div class="callout warn">
+    <strong>The pipeline can spend money for you</strong>
+    From Unit 10, every merge to <code>main</code> deploys dev, and approving the prod job deploys prod. Both then run until the nightly teardown at midnight Bangkok time. A merge at 9 a.m. is 15 hours of dev, about 80 cents; with prod too, about 1.80 dollars. Do that every day and the month is over budget. When you finish a session, run the teardown yourself (<em>Actions &gt; teardown &gt; Run workflow</em>), and only approve prod when you're testing prod.
+  </div>
+
+  <h2>4. Checking nothing is left</h2>
+  <p>Every resource the project creates has the <code>Project = slo-service</code> tag (from the provider's <code>default_tags</code>, Unit 3). This lists anything still tagged:</p>
+<pre><code>aws resourcegroupstaggingapi get-resources \
+  --tag-filters Key=Project,Values=slo-service \
+  --query 'ResourceTagMappingList[].ResourceARN' --output table</code></pre>
+  <p>After <code>make down</code> you should see only bootstrap resources, such as the state bucket, the registry and the CI policies. A load balancer, target group, cluster or log group in the list means an environment is still up.</p>
+  <p>And the direct check for the expensive things:</p>
+<pre><code>aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerName'
+aws ecs list-clusters</code></pre>
+  <p>Once a week, open <em>Billing and Cost Management &gt; Bills</em> and look at month-to-date charges by service. Cost data shows up with a delay of up to a day.</p>
+
+  <h2>5. What not to create</h2>
+  <ul>
+    <li><strong>NAT gateways.</strong> Billed per hour and per GB processed, whether used or not. One running for a month costs several times this course's budget. ADR 2 explains the alternative this project uses.</li>
+    <li><strong>EKS clusters.</strong> The control plane is billed every hour it exists. Kubernetes is out of scope here on purpose.</li>
+    <li><strong>Interface VPC endpoints.</strong> Billed per hour per zone. Fine at work, unnecessary here.</li>
+    <li><strong>Customer managed KMS keys.</strong> Billed per key per month. The project uses AWS managed keys (Unit 12).</li>
+    <li><strong>Elastic IPs you don't use.</strong> Idle public IPv4 addresses are billed by the hour.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="index.html">← All units</a>
+    <a class="btn" href="lab-setup.html">Lab setup →</a>
+  </div>
+</main>
+<script src="assets/units.js"></script>
+<script src="assets/course.js"></script>
+</body>
+</html>

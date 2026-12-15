@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 4 · Project: Inputs, outputs, lookups</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://developer.hashicorp.com/terraform/cli/commands/console" target="_blank">terraform console ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/language/functions/cidrsubnet" target="_blank">cidrsubnet ↗</a>
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/availability_zones" target="_blank">aws_availability_zones ↗</a>
+</header>
+<main>
+  <h1>Unit 4 · Project: Inputs, outputs, lookups</h1>
+  <p class="subtitle">Turn Unit 3's hard-coded values into validated variables, look up the account and zones instead of typing them, and plan the subnets Unit 6 will build. Then watch <code>count</code> shift instances around, so you never use it for a list again.</p>
+
+  <div class="objectives">
+    <strong>Deliverables</strong> in <code>envs/dev/</code>: <code>variables.tf</code>, <code>locals.tf</code>, <code>data.tf</code>, <code>outputs.tf</code>, updated <code>providers.tf</code> and <code>main.tf</code>.<br>
+    <strong>Compare with:</strong> <code>unit-04-language/solution/</code>.<br>
+    <strong>Time:</strong> about 2.5 hours. <strong>Cost:</strong> nothing.
+  </div>
+
+  <h2>Lab</h2>
+  <div class="steps">
+    <div class="step">
+      <h3>Variables with validation</h3>
+      <p>In <code>variables.tf</code>, declare with type, description, default and a validation block where it makes sense:</p>
+      <ul>
+        <li><code>region</code> (default <code>ap-southeast-1</code>).</li>
+        <li><code>project</code> (default <code>slo-service</code>): 3 to 21 lowercase letters, digits and hyphens, starting with a letter. Use <code>can(regex(...))</code>.</li>
+        <li><code>environment</code>: <code>dev</code> or <code>prod</code> only.</li>
+        <li><code>vpc_cidr</code> (default <code>10.20.0.0/16</code>): a valid CIDR (<code>can(cidrhost(var.vpc_cidr, 0))</code>) of /20 or larger.</li>
+        <li><code>az_count</code> (default 2): 2 or 3.</li>
+        <li><code>images_to_keep</code> (default 10).</li>
+      </ul>
+      <p>Test each validation by passing a bad value: <code>terraform plan -var environment=staging</code>, <code>-var vpc_cidr=10.0.0.0/24</code>, <code>-var project=Bad_Name</code>. Each must fail with your message before anything talks to AWS.</p>
+    </div>
+    <div class="step">
+      <h3>Locals, data sources, and the provider</h3>
+      <p>In <code>data.tf</code>: <code>aws_caller_identity</code>, <code>aws_region</code>, <code>aws_availability_zones</code> (state available). In <code>locals.tf</code>: <code>name</code> (project-environment), <code>azs</code> (the first <code>az_count</code> zones, with <code>slice</code>), and <code>public_subnets</code>: a map from zone to a /24, built with a <code>for</code> expression and <code>cidrsubnet</code>. Make the /24 work for any VPC size the validation allows (hint: the new bits depend on the VPC's prefix length).</p>
+      <p>Use <code>var.region</code>, <code>var.project</code> and <code>var.environment</code> in <code>providers.tf</code>, and <code>local.name</code> and <code>var.images_to_keep</code> in <code>main.tf</code>.</p>
+    </div>
+    <div class="step">
+      <h3>Outputs</h3>
+      <p><code>ecr_repository_url</code>, <code>region</code>, <code>public_subnet_plan</code> (the map), and <code>account_id</code> marked sensitive. Apply, then:</p>
+<pre><code>terraform output
+terraform output -raw account_id        <span class="c"># an explicit request prints it</span>
+terraform output -json public_subnet_plan</code></pre>
+      <p>Your plan should show <em>no changes</em> to the registry if names and settings match Unit 3. If it shows a replacement, find out which argument changed before applying.</p>
+    </div>
+    <div class="step">
+      <h3>Console exercises</h3>
+      <p>In <code>terraform console</code>, evaluate and write the answers in your notes:</p>
+<pre><code>local.public_subnets
+cidrsubnet("10.20.0.0/16", 4, 1)
+[for az in local.azs : "${local.name}-${az}"]
+{ for i, az in local.azs : az =&gt; i }
+data.aws_availability_zones.available.names
+length(data.aws_availability_zones.available.names)
+var.az_count == 2 ? "two" : "more"</code></pre>
+      <p>Then run it with <code>-var vpc_cidr=10.30.0.0/20 -var az_count=3</code> and check <code>local.public_subnets</code> still gives three consecutive /24s.</p>
+    </div>
+    <div class="step">
+      <h3>See count shift (and fix it with for_each)</h3>
+      <p>In a scratch file <code>shift.tf</code>, add three empty registries with <code>count</code>:</p>
+<pre><code><span class="k">variable</span> <span class="s">"extra"</span> {
+  type    = list(string)
+  default = [<span class="s">"alpha"</span>, <span class="s">"beta"</span>, <span class="s">"gamma"</span>]
+}
+
+<span class="k">resource</span> <span class="s">"aws_ecr_repository"</span> <span class="s">"extra"</span> {
+  count        = length(var.extra)
+  name         = <span class="s">"${local.name}-${var.extra[count.index]}"</span>
+  force_delete = <span class="k">true</span>
+}</code></pre>
+      <p>Apply. Now remove <code>"alpha"</code> from the default and plan. Count the replacements in the summary line, and say out loud why <code>beta</code> is being replaced. Don't apply.</p>
+      <p>Change the resource to <code>for_each = toset(var.extra)</code> with <code>name = "${local.name}-${each.key}"</code>. Plan: Terraform now wants to destroy the <code>[0]</code>, <code>[1]</code>, <code>[2]</code> instances and create keyed ones, because the addresses changed. (Unit 5's <code>moved</code> block is how you'd avoid that.) Apply, remove <code>"alpha"</code> again, plan: exactly one destroy. Then delete <code>shift.tf</code> and apply to remove the rest.</p>
+    </div>
+    <div class="step">
+      <h3>Destroy and commit</h3>
+<pre><code>terraform destroy
+cd ../.. &amp;&amp; git add -A &amp;&amp; git status &amp;&amp; git commit -m "Variables, locals, data sources and outputs for dev"</code></pre>
+    </div>
+  </div>
+
+  <h2>Interview drill</h2>
+  <div class="callout drill">
+    <strong>Code review, 10 minutes</strong>
+    A colleague's pull request creates one CloudWatch alarm per service from <code>count = length(var.services)</code>, where <code>var.services = ["api", "worker", "cron"]</code>. It hard-codes the account ID in an IAM policy ARN, and has an output <code>db_password</code> marked <code>sensitive = true</code> "so it's safe". Write your review comments, then say them out loud as if on a call: what's wrong, why it matters, and what you'd suggest.
+  </div>
+  <table class="rubric">
+    <tr><th>Score yourself</th><th>0</th><th>1</th><th>2</th></tr>
+    <tr><td>count</td><td>Missed it</td><td>"Use for_each"</td><td>Explained the shift: removing "api" would change the worker and cron alarms; suggested <code>for_each = toset(var.services)</code></td></tr>
+    <tr><td>Account ID</td><td>Missed it</td><td>"Don't hard-code"</td><td><code>data.aws_caller_identity</code>; works in every account, keeps the ID out of a public repo</td></tr>
+    <tr><td>Sensitive</td><td>Agreed it's safe</td><td>"It's still in state"</td><td>In state in plain text, readable by anyone with state access, and printed by <code>output -raw</code>; asked whether it needs to be an output at all</td></tr>
+    <tr><td>Tone</td><td>"This is wrong"</td><td>Neutral</td><td>Explained the reason with each comment and offered the fix</td></tr>
+  </table>
+  <p>7 to 8: ready. 4 to 6: re-read sections 4 and 6. Under 4: redo the count step of the lab.</p>
+  <details class="answer"><summary>Model review</summary>
+    <p><strong>On <code>count</code>:</strong> "These alarms are tracked by position. If we ever remove <code>api</code> from the list, the worker alarm becomes index 0 and cron becomes index 1, so Terraform will rewrite both of them, and one will briefly alarm on the wrong service. Could we use <code>for_each = toset(var.services)</code>? Then each alarm is keyed by its service name and removing one touches only that one. Since these already exist, we'd add <code>moved</code> blocks from <code>[0]</code> to <code>[\"api\"]</code> and so on, so nothing is recreated."</p>
+    <p><strong>On the account ID:</strong> "Could we build the ARN from <code>data.aws_caller_identity.current.account_id</code>? Then this works in the other accounts too, and the repo doesn't carry our account ID."</p>
+    <p><strong>On the output:</strong> "<code>sensitive</code> only hides it in the plan and apply output. The password is still in the state file in plain text, and <code>terraform output -raw db_password</code> prints it. Who needs to read it? If it's the application, it's better for it to read the secret from Secrets Manager directly, and to keep this output out entirely."</p>
+  </details>
+
+  <h2>Done when</h2>
+  <ul class="checklist" data-unit="4">
+    <li>Every variable has a type and description; bad environment, CIDR and project values fail at plan with your messages.</li>
+    <li>No account ID or zone name is typed into any <code>.tf</code> file.</li>
+    <li><code>public_subnet_plan</code> gives consecutive /24s for both a /16 and a /20 VPC.</li>
+    <li>You saw <code>count</code> replace unrelated instances, and <code>for_each</code> remove exactly one.</li>
+    <li>Everything is destroyed; the scratch file is gone; the commit is in.</li>
+    <li>You did the review drill and scored yourself.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="quiz.html">← Quiz</a>
+    <a class="btn" href="../unit-05-state/lesson.html">Unit 5: State →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+</body>
+</html>

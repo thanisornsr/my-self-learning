@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 2 · Project: Account, login, budget</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/enable-mfa-for-root.html" target="_blank">MFA for root ↗</a>
+  <a href="https://docs.aws.amazon.com/cli/latest/userguide/sso-configure-profile-token.html" target="_blank">aws configure sso ↗</a>
+  <a href="https://docs.aws.amazon.com/cli/latest/reference/budgets/create-budget.html" target="_blank">create-budget ↗</a>
+</header>
+<main>
+  <h1>Unit 2 · Project: Account, login, budget</h1>
+  <p class="subtitle">Set up the account the way a careful team would: root locked away, a personal login with expiring credentials, and a budget alarm. Nothing goes in the repo this unit; the budget is imported into Terraform in Unit 5.</p>
+
+  <div class="objectives">
+    <strong>Deliverables:</strong> root user with MFA and no access keys; an Identity Center user with MFA; an AWS CLI profile <code>tf-labs</code> that works after <code>aws sso login</code>; a budget named <code>monthly-budget</code>.<br>
+    <strong>Time:</strong> about 1.5 hours. <strong>Cost:</strong> nothing.
+  </div>
+
+  <h2>Lab</h2>
+  <div class="steps">
+    <div class="step">
+      <h3>Root user: MFA, then billing access</h3>
+      <p>Sign in as root (create the account first if you don't have one). In <em>IAM &gt; Security credentials</em>, assign an MFA device: a passkey or an authenticator app. Check the same page shows <strong>no access keys</strong>; delete any that exist.</p>
+      <p>Then, in the account menu, <em>Account &gt; IAM user and role access to Billing information</em>: activate it. Without this, even an administrator role can't open the billing pages, and you'll want to watch costs from your normal login.</p>
+    </div>
+    <div class="step">
+      <h3>IAM Identity Center</h3>
+      <p>Switch the console to <strong>Asia Pacific (Singapore)</strong>, open IAM Identity Center, and enable it. Accept enabling AWS Organizations when asked; your account becomes the organization's management account.</p>
+      <ol>
+        <li><em>Users &gt; Add user</em>: yourself, with your email. Accept the invitation email, set a password, register MFA.</li>
+        <li><em>Permission sets &gt; Create</em>: predefined, <code>AdministratorAccess</code>. Set the session duration to 4 hours.</li>
+        <li><em>AWS accounts</em>: select your account, assign your user with that permission set.</li>
+        <li><em>Settings</em> (or the dashboard): copy the <strong>AWS access portal URL</strong>.</li>
+      </ol>
+    </div>
+    <div class="step">
+      <h3>CLI profile</h3>
+<pre><code>aws configure sso
+<span class="o">SSO session name: tf-labs
+SSO start URL: &lt;your access portal URL&gt;
+SSO region: ap-southeast-1
+SSO registration scopes [sso:account:access]:   (press Enter)
+  ... a browser opens: approve ...
+  ... pick the account and AdministratorAccess ...
+Default client Region: ap-southeast-1
+CLI default output format: json
+Profile name: tf-labs</span>
+
+export AWS_PROFILE=tf-labs      <span class="c"># add this to your shell profile</span>
+aws sts get-caller-identity</code></pre>
+      <p>The ARN in the output should contain <code>assumed-role/AWSReservedSSO_AdministratorAccess_…</code>. That's a role session, not a user: your credentials are temporary. Open <code>~/.aws/config</code> and read what <code>aws configure sso</code> wrote. There's no secret in it, and <code>~/.aws/credentials</code> should not exist.</p>
+      <p>Tomorrow, <code>aws sts get-caller-identity</code> will fail with an expired-token error. <code>aws sso login</code> fixes it. That's the system working.</p>
+    </div>
+    <div class="step">
+      <h3>Budget, from the CLI</h3>
+      <p>Work in a scratch folder outside the repo, because these files hold your email address.</p>
+<pre><code>mkdir -p ~/tf-labs/scratch &amp;&amp; cd ~/tf-labs/scratch
+cat &gt; budget.json &lt;&lt;'EOF'
+{
+  "BudgetName": "monthly-budget",
+  "BudgetLimit": { "Amount": "10", "Unit": "USD" },
+  "TimeUnit": "MONTHLY",
+  "BudgetType": "COST"
+}
+EOF
+cat &gt; notifications.json &lt;&lt;'EOF'
+[
+  {
+    "Notification": { "NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN",
+                      "Threshold": 50, "ThresholdType": "PERCENTAGE" },
+    "Subscribers": [ { "SubscriptionType": "EMAIL", "Address": "you@example.com" } ]
+  },
+  {
+    "Notification": { "NotificationType": "FORECASTED", "ComparisonOperator": "GREATER_THAN",
+                      "Threshold": 100, "ThresholdType": "PERCENTAGE" },
+    "Subscribers": [ { "SubscriptionType": "EMAIL", "Address": "you@example.com" } ]
+  }
+]
+EOF
+<span class="c"># put your real address in place of you@example.com in both places, then:</span>
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+aws budgets create-budget --account-id "$ACCOUNT" \
+  --budget file://budget.json --notifications-with-subscribers file://notifications.json
+aws budgets describe-budget --account-id "$ACCOUNT" --budget-name monthly-budget</code></pre>
+      <p>Keep the name and thresholds exactly as written: Unit 5's Terraform code imports this budget and expects them. Open <em>Billing and Cost Management &gt; Budgets</em> in the console and find it there too.</p>
+    </div>
+    <div class="step">
+      <h3>Look around, change nothing</h3>
+      <p>Spend 15 minutes in the console as your new login, reading only: the VPC page (your account already has a <em>default VPC</em> in every region; you won't use it), the ECS page (empty), Cost Explorer. Find where to see your account ID and the region selector. Change nothing: from now on, changes go through Terraform.</p>
+    </div>
+  </div>
+
+  <h2>Interview drill</h2>
+  <div class="callout drill">
+    <strong>"Set up AWS access for a new team." 10 minutes, out loud</strong>
+    A startup has one AWS account, five engineers and a GitHub Actions pipeline that deploys with Terraform. Today everyone shares one IAM user's access key, which is also stored as a GitHub secret. Describe what you'd change and in what order. Include how engineers log in, how the pipeline authenticates, what you do about the root user, and how you'd stop prod being changed by hand.
+  </div>
+  <table class="rubric">
+    <tr><th>Score yourself</th><th>0</th><th>1</th><th>2</th></tr>
+    <tr><td>Urgency</td><td>Didn't mention the shared key</td><td>Said it should be removed</td><td>Rotate or deactivate it first, after checking CloudTrail for misuse, because it's already exposed in many places</td></tr>
+    <tr><td>Humans</td><td>New IAM users per person</td><td>"Use SSO"</td><td>Identity Center users with MFA, permission sets by role (admin, developer, read-only), expiring sessions</td></tr>
+    <tr><td>Pipeline</td><td>Keep the secret</td><td>A separate IAM user for CI</td><td>OIDC from GitHub to a role, trust limited to the repo and branch or environment (Unit 10)</td></tr>
+    <tr><td>Root</td><td>Not mentioned</td><td>MFA</td><td>MFA, no access keys, credentials in a safe, alternate contacts set</td></tr>
+    <tr><td>Prod changes</td><td>Not mentioned</td><td>"Be careful"</td><td>Read-only console role for prod; changes only through the pipeline; separate accounts per environment as the next step</td></tr>
+  </table>
+  <p>8 to 10: ready. 5 to 7: read the model answer and try again tomorrow. Under 5: re-read lesson sections 2 and 3.</p>
+  <details class="answer"><summary>Model answer</summary>
+    <p><strong>Today, first:</strong> "That shared key is the biggest risk, since it's on five laptops and in GitHub. Before anything else I'd look at CloudTrail for activity from it that we don't recognise, then set up the replacements below and deactivate the key the same day."</p>
+    <p><strong>Humans:</strong> "Enable IAM Identity Center. One user per engineer, MFA required. Permission sets for the jobs people do: an admin set for the one or two people who need it, a developer set, and a read-only set. People log in to the CLI with <code>aws sso login</code> and get credentials that expire in a few hours, so a stolen laptop doesn't mean a stolen account for long."</p>
+    <p><strong>Pipeline:</strong> "Replace the GitHub secret with OIDC. AWS trusts GitHub's token issuer, and a role trusts only tokens for our repository and, for apply, only the main branch or a protected environment. No stored keys at all. Plan on pull requests gets a read-only role; apply gets a separate, narrower role."</p>
+    <p><strong>Root:</strong> "MFA, delete any access keys, store the credentials somewhere only two people can reach, set the alternate contacts so security emails reach a team rather than one inbox."</p>
+    <p><strong>Prod by hand:</strong> "Give everyone read-only in the console by default, and make the pipeline the only thing with write access to prod. The next step, when there's time, is separate AWS accounts for prod and non-prod under the same organization, so a mistake in dev can't reach prod at all."</p>
+  </details>
+
+  <h2>Done when</h2>
+  <ul class="checklist" data-unit="2">
+    <li>Root has MFA and no access keys; IAM access to billing is activated.</li>
+    <li>You log in with <code>aws sso login --profile tf-labs</code>, and <code>aws sts get-caller-identity</code> shows an assumed role.</li>
+    <li><code>~/.aws/credentials</code> doesn't exist (or holds nothing for this account).</li>
+    <li><code>monthly-budget</code> exists with a 10 USD limit and both notifications, and you've seen it in the console.</li>
+    <li>You did the drill against the timer and scored yourself.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="quiz.html">← Quiz</a>
+    <a class="btn" href="../unit-03-core-loop/lesson.html">Unit 3: The core loop →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+</body>
+</html>

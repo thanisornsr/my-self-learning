@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lab setup · Terraform PRO</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://developer.hashicorp.com/terraform/install" target="_blank">Install Terraform ↗</a>
+  <a href="https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html" target="_blank">Install the AWS CLI ↗</a>
+  <a href="https://github.com/terraform-linters/tflint" target="_blank">tflint ↗</a>
+</header>
+<main>
+  <h1>Lab setup</h1>
+  <p class="subtitle">One-time setup on your Mac, about 30 minutes. The AWS account itself is Unit 2, because doing it safely is a lesson of its own.</p>
+
+  <div class="objectives">
+    <strong>The setup at a glance</strong>
+    <ul>
+      <li>The course lives in <code>~/Project/my-course-factory/terraform-course/</code>. You read the pages here and never edit its folders.</li>
+      <li>You build one repo, <code>~/tf-labs/terraform-aws-slo-service</code>, across all 12 units. It becomes your public portfolio project.</li>
+      <li>Each unit's <code>solution/</code> folder is that repo as it should look at the end of the unit. Use it to compare, or to catch up if you fall behind, not to copy from.</li>
+      <li>Versions: Terraform 1.17.3, AWS provider 6.75, Go 1.24 or newer, region <code>ap-southeast-1</code> (Singapore).</li>
+    </ul>
+  </div>
+
+  <h2>1. Terraform</h2>
+  <p>Install it from HashiCorp's own Homebrew tap. The <code>terraform</code> formula in Homebrew's main repository stopped at 1.5.7 when Terraform's licence changed in 2023, so <code>brew install terraform</code> without the tap gives you a version two years old.</p>
+<pre><code>brew tap hashicorp/tap
+brew install hashicorp/tap/terraform
+terraform version</code></pre>
+  <p>You want <code>Terraform v1.17.3</code> or a later 1.17.x. Every lab pins <code>required_version = "~&gt; 1.17"</code>, which allows 1.17 and later 1.x releases and refuses 2.0. If a newer 1.x behaves differently from the text, the text was checked against 1.17.3.</p>
+  <div class="callout tip">
+    <strong>Several versions?</strong>
+    At work you'll meet repos pinned to different Terraform versions. <code>tfenv</code> or <code>mise</code> switch versions per folder. One version is enough for this course.
+  </div>
+
+  <h2>2. AWS CLI v2</h2>
+<pre><code>aws --version     <span class="c"># aws-cli/2.x</span></code></pre>
+  <p>If it's missing or says 1.x, install v2 from the link at the top. Don't configure credentials yet. Unit 2 sets up short-lived credentials through IAM Identity Center, and you should never create a long-lived access key for yourself.</p>
+
+  <h2>3. Docker, Go, tflint, git</h2>
+<pre><code>docker version    <span class="c"># Docker Desktop running; builds the service image in Unit 7</span>
+go version        <span class="c"># 1.24 or newer</span>
+brew install tflint
+tflint --version  <span class="c"># 0.66 or newer</span>
+git --version</code></pre>
+  <p>You also need a GitHub account for the project repo and, from Unit 10, its Actions pipeline.</p>
+
+  <h2>4. Editor</h2>
+  <p>In VS Code, install the <em>HashiCorp Terraform</em> extension. It gives you completion for resource arguments straight from the provider schema, which is the fastest way to stop guessing argument names. Turn on format on save for <code>.tf</code> files; it runs <code>terraform fmt</code>.</p>
+
+  <h2>5. A shared plugin cache</h2>
+  <p>Every Terraform folder downloads its own copy of the AWS provider, which is several hundred megabytes. With five folders that adds up. A cache makes Terraform download each version once:</p>
+<pre><code>mkdir -p ~/.terraform.d/plugin-cache
+echo 'plugin_cache_dir = "$HOME/.terraform.d/plugin-cache"' &gt;&gt; ~/.terraformrc</code></pre>
+
+  <h2>6. Your working folder</h2>
+<pre><code>mkdir -p ~/tf-labs/terraform-aws-slo-service
+cd ~/tf-labs/terraform-aws-slo-service
+git init -b main</code></pre>
+  <p>Unit 1 puts the first files in it. To compare your repo with a unit's solution at any point:</p>
+<pre><code>diff -ru --exclude=.git --exclude=.terraform \
+  ~/Project/my-course-factory/terraform-course/unit-05-state/solution \
+  ~/tf-labs/terraform-aws-slo-service</code></pre>
+  <p>Differences in comments and wording are fine. Differences in resource arguments are worth a look.</p>
+
+  <h2>7. Rules for every lab</h2>
+  <ul>
+    <li><strong>End with destroy.</strong> Every lab that creates billed resources ends with <code>terraform destroy</code> (or <code>make down</code>) and a check that nothing is left. <a href="cost.html">Cost</a> lists what each lab leaves behind on purpose.</li>
+    <li><strong>Nothing secret in git.</strong> No account IDs, access keys, email addresses or state files. The repo's <code>.gitignore</code> from Unit 1 covers state and real <code>*.tfvars</code>; you still look at <code>git status</code> before every commit.</li>
+    <li><strong>Read the plan.</strong> Every apply starts with reading the plan in full. If you can't explain a line, don't apply it.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="index.html">← All units</a>
+    <a class="btn" href="unit-01-why-iac/lesson.html">Unit 1 →</a>
+  </div>
+</main>
+<script src="assets/units.js"></script>
+<script src="assets/course.js"></script>
+</body>
+</html>

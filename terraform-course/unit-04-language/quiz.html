@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 4 · Quiz</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Unit 4 · Quiz</h1>
+  <p class="subtitle">Answer each question and press <strong>Check answer</strong>. Aim for 80% or more.</p>
+  <div id="quiz"></div>
+  <div class="next">
+    <a class="btn ghost" href="lesson.html">← Lesson</a>
+    <a class="btn" href="project.html">Project →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>
+renderQuiz({
+  unit: 4,
+  questions: [
+    {
+      q: "<code>var.region</code> has <code>default = \"ap-southeast-1\"</code>. <code>terraform.tfvars</code> sets it to <code>\"eu-west-1\"</code>, <code>TF_VAR_region=us-east-1</code> is exported, and you run <code>terraform plan -var region=ap-southeast-7</code>. Which value is used?",
+      options: ["ap-southeast-1", "eu-west-1", "us-east-1", "ap-southeast-7"],
+      answer: [3],
+      explain: "Command-line <code>-var</code> wins. Below it: <code>*.auto.tfvars</code>, <code>terraform.tfvars</code>, then environment variables, then the default.",
+    },
+    {
+      q: "What does a <code>validation</code> block on a variable give you?",
+      options: [
+        "A clear error at plan time, before any API call, when the value is wrong",
+        "Automatic correction of bad values",
+        "Encryption of the value",
+        "A check that runs after apply",
+      ],
+      answer: [0],
+      explain: "It fails the plan with your message. Postconditions are the ones that run after a resource is applied.",
+    },
+    {
+      q: "What is the difference between <code>resource \"aws_vpc\"</code> and <code>data \"aws_vpc\"</code>?",
+      options: [
+        "None; data is an older syntax",
+        "A resource is created and managed by this configuration; a data source only reads an existing VPC",
+        "A data source creates the VPC if it doesn't exist",
+        "A data source is cached between runs",
+      ],
+      answer: [1],
+      explain: "Data sources never change anything. They're read on every plan.",
+    },
+    {
+      q: "What does <code>cidrsubnet(\"10.20.0.0/16\", 8, 3)</code> return?",
+      options: ["10.20.3.0/24", "10.20.0.3/24", "10.20.0.0/19", "10.23.0.0/16"],
+      answer: [0],
+      explain: "Eight new bits make /24 blocks; block number 3 starts at 10.20.3.0.",
+    },
+    {
+      q: "Three subnets are created with <code>count = length(var.zones)</code> from <code>[\"a\", \"b\", \"c\"]</code>. You remove <code>\"a\"</code> from the list. What does the plan show?",
+      options: [
+        "Only subnet a is destroyed",
+        "The subnets at index 0 and 1 change (to b and c) and the one at index 2 is destroyed",
+        "No changes",
+        "All three are destroyed and nothing is created",
+      ],
+      answer: [1],
+      explain: "Instances are tracked by position. Everything after the removed item shifts. Subnets can't change zone in place, so those 'changes' are replacements, with whatever was in those subnets disrupted.",
+    },
+    {
+      q: "Which are good uses of <code>count</code>?",
+      options: [
+        "Creating a resource only when a variable is set: <code>count = var.alert_email == null ? 0 : 1</code>",
+        "One subnet per availability zone",
+        "One alarm per named window",
+        "A fixed number of identical, interchangeable copies",
+      ],
+      answer: [0, 3],
+      explain: "Collections of distinct, named things belong in <code>for_each</code>.",
+    },
+    {
+      q: "<code>for_each = toset([for s in aws_subnet.public : s.id])</code> fails during plan. Why?",
+      options: [
+        "toset can't take a list",
+        "Subnet IDs are known only after apply, and for_each keys must be known at plan time",
+        "for_each can't refer to another resource",
+        "Sets are unordered",
+      ],
+      answer: [1],
+      explain: "Build keys from things you choose, such as zone names, and put the IDs in the values: <code>{ for az, s in aws_subnet.public : az =&gt; s.id }</code>.",
+    },
+    {
+      q: "An output is marked <code>sensitive = true</code>. Where can its value still be read?",
+      options: ["In the plan output", "In the state file", "In <code>terraform output -raw</code> for that output", "Nowhere"],
+      answer: [1, 2],
+      explain: "Sensitive only masks values in normal plan and output display. Asking for that one output explicitly prints it, and the state file has it in plain text.",
+    },
+    {
+      q: "You need one resource in <code>us-east-1</code> while everything else is in <code>ap-southeast-1</code>. How?",
+      options: [
+        "Set the <code>region</code> argument on that resource (AWS provider 6.x)",
+        "A second <code>provider \"aws\"</code> block with an <code>alias</code>, and <code>provider = aws.&lt;alias&gt;</code> on that resource",
+        "A second root module is the only way",
+        "Use a data source",
+      ],
+      answer: [0, 1],
+      explain: "Since version 6.0 the AWS provider accepts a <code>region</code> argument on most resources. Aliased provider configurations are the older, general way, and the only way for other providers. You'll see both.",
+    },
+  ],
+}, document.getElementById("quiz"))
+</script>
+</body>
+</html>

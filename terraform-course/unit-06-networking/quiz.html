@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 6 · Quiz</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Unit 6 · Quiz</h1>
+  <p class="subtitle">Answer each question and press <strong>Check answer</strong>. Aim for 80% or more.</p>
+  <div id="quiz"></div>
+  <div class="next">
+    <a class="btn ghost" href="lesson.html">← Lesson</a>
+    <a class="btn" href="project.html">Project →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>
+renderQuiz({
+  unit: 6,
+  questions: [
+    {
+      q: "What makes a subnet \"public\" in AWS?",
+      options: [
+        "A setting called public on the subnet",
+        "Its route table has a route for <code>0.0.0.0/0</code> to an internet gateway",
+        "It contains a load balancer",
+        "Its CIDR is not in RFC 1918 space",
+      ],
+      answer: [1],
+      explain: "Nothing else makes a subnet public. Being reachable also needs a public IP and a security group rule.",
+    },
+    {
+      q: "A subnet belongs to how many availability zones?",
+      options: ["Exactly one", "Two", "All zones in the region", "None; subnets are regional"],
+      answer: [0],
+      explain: "Which is why you need one subnet per zone to spread across zones.",
+    },
+    {
+      q: "The task security group allows inbound 8080 from the load balancer's security group. A response leaves the task to the load balancer. Which rule allows that response?",
+      options: [
+        "An egress rule to the load balancer's group",
+        "None needed: security groups are stateful, so return traffic for an allowed connection is allowed",
+        "The network ACL",
+        "The route table",
+      ],
+      answer: [1],
+      explain: "Stateful means connection tracking. Network ACLs are stateless and would need both directions, but the default ACL allows everything.",
+    },
+    {
+      q: "Why allow traffic from <code>referenced_security_group_id = aws_security_group.alb.id</code> instead of the load balancer's subnet CIDRs?",
+      options: [
+        "It's faster",
+        "It allows exactly the interfaces in that group, wherever their addresses are, and nothing else in those subnets",
+        "CIDR rules aren't supported",
+        "It's cheaper",
+      ],
+      answer: [1],
+      explain: "Subnet CIDRs would also allow anything else placed in those subnets, and break if subnets change.",
+    },
+    {
+      q: "You manage a security group's rules with <code>aws_vpc_security_group_ingress_rule</code> resources, and a colleague adds an inline <code>ingress { }</code> block to the same <code>aws_security_group</code>. What happens?",
+      options: [
+        "Both sets of rules coexist",
+        "The two styles fight: each apply removes rules the other manages, and plans never settle",
+        "Terraform merges them",
+        "validate fails",
+      ],
+      answer: [1],
+      explain: "Pick one style per group. The provider docs recommend the per-rule resources.",
+    },
+    {
+      q: "What does a NAT gateway give private subnets?",
+      options: [
+        "Inbound access from the internet",
+        "Outbound access to the internet, with no way for the internet to start connections to them",
+        "Free data transfer",
+        "DNS resolution",
+      ],
+      answer: [1],
+      explain: "Many-to-one translation for outbound traffic. It's billed per hour and per GB.",
+    },
+    {
+      q: "In this design, what is the only thing stopping the internet from connecting directly to a task's port 8080?",
+      options: ["The NAT gateway", "The task's security group, which allows 8080 only from the load balancer's group", "The route table", "The internet gateway"],
+      answer: [1],
+      explain: "That's the trade-off of public subnets. Name it before an interviewer asks.",
+    },
+    {
+      q: "Subnets are <code>for_each</code> over a zone-to-CIDR map. You change <code>az_count</code> from 2 to 3. What does the plan show?",
+      options: [
+        "All subnets replaced",
+        "One subnet and one route table association to add",
+        "The VPC replaced",
+        "Nothing; for_each can't grow",
+      ],
+      answer: [1],
+      explain: "Existing keys are unchanged; only the new zone's key is new. (The service and load balancer would also change once they use the subnet list.)",
+    },
+    {
+      q: "Why manage <code>aws_default_security_group</code> at all?",
+      options: [
+        "Terraform requires it",
+        "AWS creates it with every VPC, allowing all traffic between its members; managing it with no rules removes that",
+        "To delete it",
+        "It is needed for the internet gateway",
+      ],
+      answer: [1],
+      explain: "A resource launched without an explicit group lands in the default group. Emptying it means that mistake gives no access. It can't be deleted.",
+    },
+  ],
+}, document.getElementById("quiz"))
+</script>
+</body>
+</html>

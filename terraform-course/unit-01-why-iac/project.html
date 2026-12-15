@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 1 · Project: Start the repo</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://adr.github.io/" target="_blank">ADRs ↗</a>
+  <a href="https://github.com/github/gitignore/blob/main/Terraform.gitignore" target="_blank">Terraform .gitignore ↗</a>
+</header>
+<main>
+  <h1>Unit 1 · Project: Start the repo</h1>
+  <p class="subtitle">No cloud yet. Set up the repo you'll grow for 12 units, with the safety rails in place before there is anything to protect: a <code>.gitignore</code> that keeps state and secrets out of git, a README skeleton and your first decision record.</p>
+
+  <div class="objectives">
+    <strong>Deliverables</strong> in <code>~/tf-labs/terraform-aws-slo-service</code>: <code>.gitignore</code>, <code>README.md</code>, <code>Makefile</code>, <code>docs/decisions/0001-terraform-on-aws.md</code>, one commit.<br>
+    <strong>Compare with:</strong> <code>unit-01-why-iac/solution/</code>.<br>
+    <strong>Time:</strong> about 1 hour. <strong>Cost:</strong> nothing.
+  </div>
+
+  <h2>Lab</h2>
+  <div class="steps">
+    <div class="step">
+      <h3>Write the .gitignore first</h3>
+      <p>Before any <code>.tf</code> file exists, decide what must never be committed. Write <code>.gitignore</code> with these groups, and for each one add a comment saying why:</p>
+      <ul>
+        <li><code>.terraform/</code>: the working folder <code>terraform init</code> creates, holding downloaded providers (hundreds of megabytes).</li>
+        <li><code>*.tfstate</code> and <code>*.tfstate.*</code>: state files. They can contain secrets in plain text (Unit 5), and they belong in a remote bucket anyway.</li>
+        <li><code>*.tfplan</code>: saved plans, which also contain values.</li>
+        <li><code>*.tfvars</code>, but not <code>*.tfvars.example</code>: real variable values such as your email address. The <code>!</code> prefix un-ignores a pattern.</li>
+        <li><code>backend.hcl</code>, but not <code>backend.hcl.example</code>: from Unit 5 it holds your state bucket's name.</li>
+        <li><code>override.tf</code> and friends, crash logs, <code>.DS_Store</code>.</li>
+      </ul>
+      <p>Do <em>not</em> ignore <code>.terraform.lock.hcl</code>. It records the exact provider versions and checksums (Unit 3), and it belongs in git.</p>
+      <p>Check it works before trusting it:</p>
+<pre><code>touch terraform.tfstate prod.tfvars prod.tfvars.example
+git status --short          <span class="c"># only prod.tfvars.example and .gitignore should show</span>
+git check-ignore -v prod.tfvars
+rm terraform.tfstate prod.tfvars prod.tfvars.example</code></pre>
+    </div>
+    <div class="step">
+      <h3>README skeleton</h3>
+      <p>One paragraph on what the project is (the first two lines of lesson section 6, in your words), a "What's here" table you'll extend each unit, and a "Decisions" section pointing at <code>docs/decisions/</code>. Don't write "work in progress" badges or a long feature list. Unit 12 turns it into the real README.</p>
+    </div>
+    <div class="step">
+      <h3>Makefile stub</h3>
+      <p>Add a <code>help</code> target that prints every target with a <code>## description</code> comment, and stub <code>up</code> and <code>down</code> targets that say "arrives in Unit 7". The solution's <code>help</code> uses <code>grep</code> and <code>awk</code> on the Makefile itself. <code>make help</code> should print two lines.</p>
+    </div>
+    <div class="step">
+      <h3>Decision record 0001</h3>
+      <p>Write <code>docs/decisions/0001-terraform-on-aws.md</code>: "Define all infrastructure in Terraform, on AWS". Three headings: <strong>Context</strong> (why not by hand), <strong>Decision</strong> (Terraform for everything; the only hand-made things are the account, the first admin user and the budget alarm), <strong>Consequences</strong> (good and bad: reviewable and rebuildable; hand changes now count as drift). Under 25 lines. Write it yourself before you look at the solution's version.</p>
+    </div>
+    <div class="step">
+      <h3>First commit and a GitHub repo</h3>
+<pre><code>git add -A
+git status          <span class="c"># read the list: four files, nothing else</span>
+git commit -m "Start the project: gitignore, README, Makefile, ADR 1"</code></pre>
+      <p>Create an empty repo called <code>terraform-aws-slo-service</code> on GitHub and push. Make it <strong>private</strong> for now. Unit 10 makes it public after a secret scan of its whole history.</p>
+    </div>
+  </div>
+
+  <h2>Interview drill</h2>
+  <div class="callout drill">
+    <strong>"Why not just use the console?" 5 minutes, out loud</strong>
+    You join a team that builds everything in the AWS console. The lead says: "The console is faster. Why would we spend time writing Terraform?" Answer them. Then they ask the follow-up: "Fine, but why Terraform and not CloudFormation? We're AWS-only." Set a timer for 5 minutes for both answers together, and record yourself if you can.
+  </div>
+  <table class="rubric">
+    <tr><th>Score yourself</th><th>0</th><th>1</th><th>2</th></tr>
+    <tr><td>Agreed where it's true</td><td>Said the console is always wrong</td><td>Ignored the point</td><td>Agreed it's faster for a first try or a one-off, then explained the cost later</td></tr>
+    <tr><td>Concrete problems</td><td>"Best practice"</td><td>Named one problem</td><td>Named review, repeatability (second environment, disaster recovery) and drift, each with an example</td></tr>
+    <tr><td>Honest about cost</td><td>Claimed it's free</td><td>Mentioned learning time</td><td>Mentioned learning time, state management and that Terraform isn't transactional</td></tr>
+    <tr><td>CloudFormation trade-off</td><td>"Terraform is better"</td><td>One point either way</td><td>Gave CloudFormation's real strengths (managed state, rollback, day-one features) and Terraform's (other providers, team skills, plan output)</td></tr>
+    <tr><td>Adoption path</td><td>None</td><td>"Rewrite everything"</td><td>Start with new things, import what matters most, ban hand changes in prod</td></tr>
+  </table>
+  <p>8 to 10: ready. 5 to 7: read the model answer and try again tomorrow. Under 5: re-read lesson sections 1, 4 and 5.</p>
+  <details class="answer"><summary>Model answer</summary>
+    <p>"You're right that clicking is faster the first time, and for exploring a service I still click. The cost comes later. Three examples. First, review: a console change has no pull request, so a mistake in a security group goes straight to prod and nobody sees it. Second, repeatability: when we need a staging environment, or have to rebuild after deleting something by accident, we'd be redoing hundreds of clicks from memory. With code it's one apply. Third, drift: six months from now nobody will know why a setting is what it is.</p>
+    <p>It isn't free. There's a learning curve, and Terraform keeps a state file we have to store and lock properly. A failed apply can leave things half-created, so we fix and re-apply rather than roll back. I'd start with new infrastructure only, import the few existing things that matter most, and make prod read-only in the console."</p>
+    <p>"On CloudFormation: if we're AWS-only forever, it's a reasonable choice. AWS stores the state for us, a failed update rolls back automatically, and new AWS features usually work there on launch day. I'd still lean to Terraform for two reasons: we'll almost certainly manage other things too, like GitHub repos, DNS or monitoring, with the same workflow; and the plan output is easier to review than a change set. It's also what most of the people we'd hire already know."</p>
+  </details>
+
+  <h2>Done when</h2>
+  <ul class="checklist" data-unit="1">
+    <li><code>.gitignore</code> ignores state, plans, real tfvars and backend.hcl, keeps the lock file and the <code>.example</code> files, and you tested it with <code>git check-ignore</code>.</li>
+    <li><code>make help</code> prints the stub targets.</li>
+    <li>ADR 0001 is written in your own words, with context, decision and consequences.</li>
+    <li>The repo is pushed to a private GitHub repo.</li>
+    <li>You did the drill against the timer and scored yourself.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="quiz.html">← Quiz</a>
+    <a class="btn" href="../unit-02-aws-account/lesson.html">Unit 2: An AWS account, done safely →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+</body>
+</html>

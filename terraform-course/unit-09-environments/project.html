@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 9 · Project: Dev and prod</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://developer.hashicorp.com/terraform/cli/workspaces" target="_blank">CLI workspaces ↗</a>
+  <a href="https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html" target="_blank">ECR tag immutability ↗</a>
+</header>
+<main>
+  <h1>Unit 9 · Project: Dev and prod</h1>
+  <p class="subtitle">Move the registry into bootstrap, slim dev down to a thin root, add prod, and promote one image from dev to prod. Before that, try workspaces for ten minutes so your choice in ADR 4 comes from experience.</p>
+
+  <div class="objectives">
+    <strong>Deliverables:</strong> <code>bootstrap/registry.tf</code> and its output; thin <code>envs/dev</code> and new <code>envs/prod</code>; a Makefile with no registry step; ADR 0004.<br>
+    <strong>Compare with:</strong> <code>unit-09-environments/solution/</code>.<br>
+    <strong>Time:</strong> about 3 hours. <strong>Cost:</strong> about 0.12 USD per hour with both environments up.
+  </div>
+
+  <h2>Lab</h2>
+  <div class="steps">
+    <div class="step">
+      <h3>Ten minutes with workspaces</h3>
+<pre><code>mkdir /tmp/ws &amp;&amp; cd /tmp/ws
+cat &gt; main.tf &lt;&lt;'EOF'
+output "which" { value = "I am ${terraform.workspace}" }
+EOF
+terraform init &amp;&amp; terraform apply -auto-approve
+terraform workspace new prod &amp;&amp; terraform apply -auto-approve
+terraform workspace list
+ls terraform.tfstate.d/
+terraform workspace select default &amp;&amp; terraform output</code></pre>
+      <p>Note how nothing in the command line tells you which one you're applying to. Delete the folder.</p>
+    </div>
+    <div class="step">
+      <h3>The shared registry</h3>
+      <p>In <code>bootstrap/registry.tf</code>: <code>aws_ecr_repository.app</code> named <code>slo-service</code>, immutable, scan on push, <strong>no</strong> <code>force_delete</code>, and a lifecycle policy keeping 20 images. Add the <code>ecr_repository_url</code> output. Apply bootstrap.</p>
+    </div>
+    <div class="step">
+      <h3>Thin dev</h3>
+      <p>Rewrite <code>envs/dev</code>: a <code>locals</code> block with <code>environment</code> and <code>name</code>, a <code>data "aws_ecr_repository"</code> lookup, and the two module calls with literal values. Delete the variables that no longer vary per apply (project, environment, CIDR, zones, sizes) and the old registry resources, <code>data.tf</code> and <code>locals.tf</code>. Keep <code>moved.tf</code>, adding a comment about the registry.</p>
+<pre><code>terraform -chdir=envs/dev plan</code></pre>
+      <p>Expect: the old <code>slo-service-dev</code> registry destroyed, and the task definition replaced (its image now comes from the shared registry). Nothing in the network should change. If it does, a literal doesn't match the old variable default.</p>
+    </div>
+    <div class="step">
+      <h3>The Makefile</h3>
+      <p>Remove the <code>registry</code> target; <code>image</code> reads the repository URL from <code>terraform -chdir=bootstrap output</code>. Add a <code>test</code> target that runs the Go tests and every module's <code>terraform test</code>. Then deploy dev:</p>
+<pre><code>git add -A &amp;&amp; git commit -m "Shared registry; thin dev root"
+make up
+curl -s $(make -s url)/; echo</code></pre>
+    </div>
+    <div class="step">
+      <h3>Add prod</h3>
+      <p>Copy <code>envs/dev</code> to <code>envs/prod</code>, except <code>moved.tf</code> (prod's state is new) and <code>.terraform/</code> (it remembers dev's backend; copying it is how prod ends up writing to dev's state):</p>
+<pre><code>mkdir envs/prod &amp;&amp; cp envs/dev/*.tf envs/dev/.terraform.lock.hcl envs/dev/backend.hcl* envs/prod/ &amp;&amp; rm envs/prod/moved.tf</code></pre>
+      <p>Change the environment name, the CIDR to <code>10.21.0.0/16</code>, the desired count to 2, and the backend key to <code>envs/prod/terraform.tfstate</code> in prod's <code>backend.hcl</code>. Then compare:</p>
+<pre><code>diff -r envs/dev envs/prod</code></pre>
+      <p>Every line in that diff should be a difference you'd defend.</p>
+    </div>
+    <div class="step">
+      <h3>Promote</h3>
+<pre><code>make init ENV=prod
+make up ENV=prod                 <span class="c"># "image ... is already in ECR": no rebuild</span>
+curl -s $(make -s url ENV=prod)/; echo</code></pre>
+      <p>Both responses show the same <code>version</code>. Confirm it's the same image by digest in both task definitions:</p>
+<pre><code>for e in dev prod; do
+  aws ecs describe-tasks --cluster slo-service-$e \
+    --tasks $(aws ecs list-tasks --cluster slo-service-$e --query 'taskArns[0]' --output text) \
+    --query 'tasks[0].containers[0].imageDigest' --output text
+done</code></pre>
+    </div>
+    <div class="step">
+      <h3>Try a mistake</h3>
+      <p>With prod up, run <code>make down</code> and read the plan before answering. Which environment is it destroying? Answer <code>no</code>. (It's dev: <code>ENV</code> defaults to dev, and the path is in the command Make prints.) Then look at state in the bucket:</p>
+<pre><code>aws s3 ls s3://&lt;bucket&gt;/ --recursive | grep tfstate</code></pre>
+    </div>
+    <div class="step">
+      <h3>ADR 4, down, commit</h3>
+      <p>Write ADR 4 from your workspace experiment and the lesson's table. Then:</p>
+<pre><code>make down ENV=prod &amp;&amp; make down
+aws ecr describe-images --repository-name slo-service --query 'imageDetails[].imageTags'   <span class="c"># images survive</span>
+git add -A &amp;&amp; git commit -m "Prod environment; build once, promote; ADR 4"</code></pre>
+    </div>
+  </div>
+
+  <h2>Interview drill</h2>
+  <div class="callout drill">
+    <strong>Whiteboard, 10 minutes</strong>
+    "We have one Terraform root and use workspaces for dev, staging and prod. Last month someone applied a dev change to prod because they were in the wrong workspace. Design a better layout, and tell me how you'd migrate the existing state without recreating anything."
+  </div>
+  <table class="rubric">
+    <tr><th>Score yourself</th><th>0</th><th>1</th><th>2</th></tr>
+    <tr><td>Layout</td><td>"Be more careful"</td><td>Directories per environment</td><td>Directories per environment over shared modules, separate state keys and roles, prod applied only by CI; accounts as the next step</td></tr>
+    <tr><td>Migration</td><td>Recreate the environments</td><td>"Copy the state"</td><td>Per workspace: point the new folder's backend at a new key, <code>init -migrate-state</code> (or <code>state pull</code>/<code>push</code>), plan shows no changes; then delete the workspace</td></tr>
+    <tr><td>Differences</td><td>Ignored</td><td>"Use tfvars"</td><td>Turn <code>terraform.workspace</code> conditionals into literal values per folder; the migration plan proves nothing changed</td></tr>
+    <tr><td>Guardrails</td><td>None</td><td>Approval step</td><td>Prod role usable only from the prod pipeline; humans read-only; plan reviewed in the pull request</td></tr>
+  </table>
+  <p>7 to 8: ready. 4 to 6: re-read sections 1 and 2. Under 4: repeat the workspaces step and then the diff step.</p>
+  <details class="answer"><summary>Model answer</summary>
+    <p>"The root cause is that the target environment is hidden state. I'd make it explicit: <code>envs/dev</code>, <code>envs/staging</code>, <code>envs/prod</code>, each a small root calling shared modules, each with its own backend key. Differences become literal values in each folder, so a diff between folders lists them.</p>
+    <p>Then access: CI applies prod with a role only the prod pipeline can assume, after approval; people get read-only on prod. That fixes the whole class of mistake. Later, separate accounts per environment.</p>
+    <p>Migration, one environment at a time, starting with dev: create the folder with its new backend key, select the old workspace, and copy state across, either with <code>terraform state pull</code> into the new backend with <code>state push</code>, or by initialising the new folder with <code>-migrate-state</code> from a backend configuration that points at the workspace's key. Replace the <code>terraform.workspace</code> conditionals with literals. The bar is a plan with no changes. Then prod last, in a quiet window, with the bucket's versioning as the rollback. Finally delete the old workspaces so nobody can select them."</p>
+  </details>
+
+  <h2>Done when</h2>
+  <ul class="checklist" data-unit="9">
+    <li>You created and switched workspaces and saw where their state goes.</li>
+    <li>The registry is in bootstrap with no <code>force_delete</code>; dev and prod look it up by name.</li>
+    <li><code>diff -r envs/dev envs/prod</code> shows only differences you can explain.</li>
+    <li>Prod ran the same image digest as dev with no second build.</li>
+    <li>Both environments are down; the images survived; ADR 4 is committed.</li>
+    <li>You did the whiteboard drill and scored yourself.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="quiz.html">← Quiz</a>
+    <a class="btn" href="../unit-10-ci-oidc/lesson.html">Unit 10: CI/CD with OIDC →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+</body>
+</html>

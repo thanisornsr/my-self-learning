@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 5 · Quiz</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Unit 5 · Quiz</h1>
+  <p class="subtitle">Answer each question and press <strong>Check answer</strong>. Aim for 80% or more.</p>
+  <div id="quiz"></div>
+  <div class="next">
+    <a class="btn ghost" href="lesson.html">← Lesson</a>
+    <a class="btn" href="project.html">Project →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>
+renderQuiz({
+  unit: 5,
+  questions: [
+    {
+      q: "A teammate's laptop, holding the only copy of a local state file, is stolen. The infrastructure is fine. What are the consequences?",
+      options: [
+        "None, Terraform will rebuild state from AWS automatically",
+        "The next apply from a fresh checkout would try to create everything again, because Terraform no longer knows it owns those objects",
+        "Whoever has the laptop may read any secrets that were in state",
+        "AWS deletes the resources",
+      ],
+      answer: [1, 2],
+      explain: "Lost state means orphaned infrastructure (import every resource to recover) and leaked secrets. Both are why state lives in a remote, encrypted, access-controlled store.",
+    },
+    {
+      q: "Why can't the bucket name go in the backend block as <code>bucket = var.state_bucket</code>?",
+      options: [
+        "Bucket names are secret",
+        "The backend is set up before variables are evaluated, so backend blocks can't use variables",
+        "The S3 backend doesn't support the bucket argument",
+        "Variables can only be strings",
+      ],
+      answer: [1],
+      explain: "Use partial configuration: leave it out of the block and pass <code>-backend-config=backend.hcl</code> to init.",
+    },
+    {
+      q: "With <code>use_lockfile = true</code>, how does the S3 backend lock state?",
+      options: [
+        "A DynamoDB table",
+        "A <code>.tflock</code> object next to the state, created with a conditional write that fails if it already exists",
+        "S3 object versioning",
+        "It doesn't lock",
+      ],
+      answer: [1],
+      explain: "Native S3 locking, Terraform 1.10 and later. DynamoDB locking is the older method you'll still see in existing repos.",
+    },
+    {
+      q: "Your CI runner was killed mid-apply. Now every plan fails with \"Error acquiring the state lock\". What's the right sequence?",
+      options: [
+        "Delete the state file",
+        "Confirm the job is really dead, then <code>terraform force-unlock &lt;LOCK_ID&gt;</code>, then plan to see what the interrupted apply left behind",
+        "Run with <code>-lock=false</code> from now on",
+        "Wait 24 hours for the lock to expire",
+      ],
+      answer: [1],
+      explain: "The lock doesn't expire on its own. Force-unlock is safe only when nothing holds it any more. The next plan shows any half-finished work.",
+    },
+    {
+      q: "You rename <code>resource \"aws_s3_bucket\" \"logs\"</code> to <code>\"access_logs\"</code> and change nothing else. What does the plan show without a <code>moved</code> block?",
+      options: [
+        "No changes",
+        "Destroy the bucket at the old address and create one at the new address",
+        "An in-place rename",
+        "An error",
+      ],
+      answer: [1],
+      explain: "State is keyed by address. A <code>moved</code> block from the old to the new address turns that into a move with no destroy.",
+    },
+    {
+      q: "Which tool fits: \"Another team now manages this bucket in their configuration. Stop managing it here, but don't delete it.\"",
+      options: ["A <code>moved</code> block", "A <code>removed</code> block with <code>destroy = false</code>", "Deleting the resource block", "<code>terraform apply -replace</code>"],
+      answer: [1],
+      explain: "Deleting the block destroys the bucket. A removed block with destroy = false drops it from state through a normal, reviewed plan. The other team then imports it.",
+    },
+    {
+      q: "You add an <code>import</code> block for an existing budget and a resource block for it. The plan says \"1 to import, 1 to change\". What does the \"change\" mean?",
+      options: [
+        "Import always shows a change; ignore it",
+        "Your resource block differs from the real budget; apply would modify the real budget to match your code",
+        "The budget will be replaced",
+        "Terraform will create a second budget",
+      ],
+      answer: [1],
+      explain: "Read the diff. Either fix the code to describe reality, or accept the change on purpose.",
+    },
+    {
+      q: "Someone raised a limit by hand during an incident, and it was the right call. You want state to reflect it now, and you'll update the code in a pull request after. Which command?",
+      options: [
+        "<code>terraform apply</code>",
+        "<code>terraform apply -refresh-only</code>",
+        "<code>terraform apply -refresh=false</code>",
+        "<code>terraform state rm</code>",
+      ],
+      answer: [1],
+      explain: "A refresh-only apply writes real values into state without changing infrastructure. A normal apply would revert the fix.",
+    },
+    {
+      q: "What do versioning on the state bucket and <code>prevent_destroy</code> on its resource each protect against?",
+      options: [
+        "Versioning: a bad or corrupted state write (restore the previous version). prevent_destroy: a plan that would delete the bucket",
+        "Both prevent concurrent applies",
+        "Versioning encrypts state; prevent_destroy locks it",
+        "Both are needed for import",
+      ],
+      answer: [0],
+      explain: "Different failures: one is about the contents of state, the other about losing the bucket entirely. Locking is a third, separate protection.",
+    },
+    {
+      q: "Why is <code>terraform import ADDRESS ID</code> on the command line considered worse than an import block?",
+      options: [
+        "It's slower",
+        "It changes state immediately, with no plan and no code review",
+        "It can't import S3 buckets",
+        "It requires HCP Terraform",
+      ],
+      answer: [1],
+      explain: "Import blocks are code: they appear in a plan, go through a pull request, and can be applied by CI.",
+    },
+  ],
+}, document.getElementById("quiz"))
+</script>
+</body>
+</html>

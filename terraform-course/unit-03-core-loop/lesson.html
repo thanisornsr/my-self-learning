@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 3 · The core loop</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://developer.hashicorp.com/terraform/language/syntax/configuration" target="_blank">HCL syntax ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/cli/commands/plan" target="_blank">terraform plan ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/language/files/dependency-lock" target="_blank">Dependency lock file ↗</a>
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ecr_repository" target="_blank">aws_ecr_repository ↗</a>
+</header>
+<main>
+  <h1>Unit 3 · The core loop</h1>
+  <p class="subtitle">Write the first configuration, then run the loop you'll run thousands of times: init, plan, apply, destroy. Most of the skill is in reading the plan: knowing, before you type <code>yes</code>, what will be created, changed, or deleted and re-created.</p>
+
+  <div class="objectives">
+    <strong>By the end of this unit you can:</strong>
+    <ul>
+      <li>Read and write HCL: blocks, arguments, references, and the <code>terraform</code>, <code>provider</code> and <code>resource</code> blocks.</li>
+      <li>Say what <code>init</code>, <code>validate</code>, <code>fmt</code>, <code>plan</code>, <code>apply</code> and <code>destroy</code> each do, and which ones talk to AWS.</li>
+      <li>Read a plan: create, update in place, replace, destroy, and "known after apply".</li>
+      <li>Explain how Terraform orders operations from references, and when you need <code>depends_on</code>.</li>
+      <li>Pin Terraform and provider versions, and explain what the lock file guarantees.</li>
+      <li>Turn on verbose logging when something makes no sense.</li>
+    </ul>
+  </div>
+
+  <h2>1. HCL in five minutes</h2>
+  <p>A configuration is all the <code>.tf</code> files in one folder, read together; the file names don't matter to Terraform. Conventionally: <code>versions.tf</code>, <code>providers.tf</code>, <code>main.tf</code>, <code>variables.tf</code>, <code>outputs.tf</code>. The folder is called the <strong>root module</strong>.</p>
+<pre><code><span class="k">resource</span> <span class="s">"aws_ecr_repository"</span> <span class="s">"app"</span> {      <span class="c"># block type, then labels</span>
+  name                 = <span class="s">"slo-service-dev"</span>       <span class="c"># argument = expression</span>
+  image_tag_mutability = <span class="s">"IMMUTABLE"</span>
+  force_delete         = <span class="k">true</span>
+
+  image_scanning_configuration {               <span class="c"># nested block</span>
+    scan_on_push = <span class="k">true</span>
+  }
+}
+
+<span class="k">resource</span> <span class="s">"aws_ecr_lifecycle_policy"</span> <span class="s">"app"</span> {
+  repository = aws_ecr_repository.app.name     <span class="c"># a reference to another resource's attribute</span>
+  policy     = <span class="f">jsonencode</span>({ rules = [ ... ] })  <span class="c"># a function call</span>
+}</code></pre>
+  <ul>
+    <li>A <strong>resource</strong> block declares one infrastructure object. Its two labels are the <strong>resource type</strong> (<code>aws_ecr_repository</code>, defined by the provider; the prefix before the first underscore names the provider) and a <strong>local name</strong> (<code>app</code>, yours, used only inside Terraform).</li>
+    <li>Together they form the resource's <strong>address</strong>: <code>aws_ecr_repository.app</code>. Addresses are how state, plans and commands refer to it.</li>
+    <li><strong>Arguments</strong> are what you set. <strong>Attributes</strong> are what you can read back, including ones AWS decides, such as the repository's URL or ARN. The provider docs list both for every resource type.</li>
+    <li><code>jsonencode</code> turns an HCL value into a JSON string. Use it for every JSON document AWS wants (policies, container definitions): HCL checks the syntax and you never escape quotes by hand.</li>
+  </ul>
+
+  <h2>2. Pinning versions: the terraform and provider blocks</h2>
+<pre><code><span class="k">terraform</span> {
+  required_version = <span class="s">"~&gt; 1.17"</span>             <span class="c"># this configuration needs Terraform 1.17 or later 1.x</span>
+  required_providers {
+    aws = {
+      source  = <span class="s">"hashicorp/aws"</span>               <span class="c"># registry.terraform.io/hashicorp/aws</span>
+      version = <span class="s">"~&gt; 6.75"</span>                     <span class="c"># 6.75 or later 6.x, never 7.0</span>
+    }
+  }
+}
+
+<span class="k">provider</span> <span class="s">"aws"</span> {
+  region = <span class="s">"ap-southeast-1"</span>
+  default_tags {
+    tags = { Project = <span class="s">"slo-service"</span>, Environment = <span class="s">"dev"</span>, ManagedBy = <span class="s">"terraform"</span> }
+  }
+}</code></pre>
+  <p><code>~&gt;</code> is the "pessimistic" operator: it allows the rightmost version part to grow. <code>~&gt; 6.75</code> means at least 6.75 and below 7.0; <code>~&gt; 6.75.0</code> would mean below 6.76. Major versions of the AWS provider remove and rename things, so you never let a major upgrade happen by accident.</p>
+  <p>The <strong>provider block</strong> configures the provider: here the region, and <code>default_tags</code>, which the AWS provider adds to every resource that supports tags. <strong>Tags</strong> are key-value labels on AWS resources. With <code>Project</code> on everything, the bill and the console can be filtered by project, and <a href="../cost.html">Cost</a> uses it to find anything left running. Credentials don't go here (Unit 2).</p>
+
+  <h2>3. The commands</h2>
+  <table>
+    <tr><th>Command</th><th>What it does</th><th>Talks to AWS?</th></tr>
+    <tr><td><code>terraform init</code></td><td>Downloads providers (and modules) into <code>.terraform/</code>, sets up the backend (where state lives, Unit 5), writes or checks <code>.terraform.lock.hcl</code>. Run it first, and again after changing providers, modules or the backend.</td><td>No (the registry, yes)</td></tr>
+    <tr><td><code>terraform fmt</code></td><td>Rewrites files in the standard style. <code>-check</code> only reports; CI uses that.</td><td>No</td></tr>
+    <tr><td><code>terraform validate</code></td><td>Checks syntax, references and argument names against the provider schema. Catches typos, not wrong values.</td><td>No</td></tr>
+    <tr><td><code>terraform plan</code></td><td>Refreshes state from AWS, compares with the configuration, prints the actions. <code>-out=tfplan</code> saves them.</td><td>Yes, reads only</td></tr>
+    <tr><td><code>terraform apply</code></td><td>Makes a plan, shows it, asks for <code>yes</code>, then does it. <code>terraform apply tfplan</code> runs a saved plan exactly, without asking.</td><td>Yes</td></tr>
+    <tr><td><code>terraform destroy</code></td><td>Plans the deletion of everything in state and does it after <code>yes</code>.</td><td>Yes</td></tr>
+    <tr><td><code>terraform state list</code>, <code>terraform show</code></td><td>List what's in state; show state or a saved plan in readable form.</td><td>No</td></tr>
+    <tr><td><code>terraform output</code></td><td>Print output values (Unit 4) from state.</td><td>No</td></tr>
+  </table>
+  <p>Without a backend configured, state goes to <code>terraform.tfstate</code> in the folder. That's the <strong>local backend</strong>. It's fine for this unit and wrong for any real team; Unit 5 moves it to S3.</p>
+
+  <h2>4. Reading a plan</h2>
+<pre><code>Terraform will perform the following actions:
+
+  <span class="c"># aws_ecr_repository.app will be created</span>
+  <span class="s">+</span> resource "aws_ecr_repository" "app" {
+      <span class="s">+</span> arn                  = (known after apply)
+      <span class="s">+</span> image_tag_mutability = "IMMUTABLE"
+      <span class="s">+</span> name                 = "slo-service-dev"
+      <span class="s">+</span> repository_url       = (known after apply)
+      ...
+    }
+
+Plan: 2 to add, 0 to change, 0 to destroy.</code></pre>
+  <table>
+    <tr><th>Symbol</th><th>Meaning</th><th>How worried to be</th></tr>
+    <tr><td><code>+</code> create</td><td>A new object.</td><td>Check it's the one you meant.</td></tr>
+    <tr><td><code>~</code> update in-place</td><td>The provider can change this argument on the existing object.</td><td>Usually safe. Read which arguments change.</td></tr>
+    <tr><td><code>-/+</code> replace (destroy then create)</td><td>An argument changed that the API can't modify, marked <code># forces replacement</code>. The old object is deleted and a new one made.</td><td><strong>Stop and read.</strong> For a registry: images gone. For a database: data gone. For a load balancer: a new DNS name.</td></tr>
+    <tr><td><code>+/-</code> create then destroy</td><td>Replacement, new first, when <code>lifecycle { create_before_destroy = true }</code> is set.</td><td>Less downtime, but both exist briefly, so names must not clash.</td></tr>
+    <tr><td><code>-</code> destroy</td><td>Removed from the configuration, or <code>destroy</code> was run.</td><td>Expected only when you deleted it on purpose.</td></tr>
+    <tr><td><code>&lt;=</code> read</td><td>A data source (Unit 4) read during apply because its inputs aren't known yet.</td><td>Harmless.</td></tr>
+  </table>
+  <p><strong>"(known after apply)"</strong> means the value is decided by AWS when the object is created, such as an ARN or an ID. Anything that references such a value is also unknown at plan time. That's normal, but it also limits what a plan can prove: if a security group rule refers to an ID that's unknown, the plan can't show you the final rule.</p>
+  <p>Get into the habit of reading the summary line first (<em>2 to add, 0 to change, 0 to destroy</em>), comparing it with what you expected, and then reading every <code>-/+</code> and <code>-</code> in full.</p>
+
+  <h2>5. The dependency graph</h2>
+  <p>Terraform doesn't run resources in file order. It builds a <strong>dependency graph</strong> from references: <code>aws_ecr_lifecycle_policy.app</code> refers to <code>aws_ecr_repository.app.name</code>, so the repository is created first and deleted last. Resources with no path between them are created in parallel (10 at a time by default; <code>-parallelism=N</code> changes it).</p>
+  <p>This is an <strong>implicit dependency</strong>, and it's what you want almost always. Use <code>depends_on = [ ... ]</code>, an <strong>explicit dependency</strong>, only when one thing needs another to exist but doesn't reference any of its values. Unit 7 has a real case: the ECS service must wait for the load balancer listener, but doesn't refer to it. <code>terraform graph</code> prints the graph in DOT format if you ever need to see it.</p>
+  <p>The order also explains destroy: dependents first, then what they depend on. And it explains a classic error: a cycle (A refers to B, B refers to A) is rejected at plan time.</p>
+
+  <h2>6. The lock file</h2>
+  <p><code>terraform init</code> writes <code>.terraform.lock.hcl</code>: for each provider, the exact version chosen and checksums of its package. On later runs, init installs exactly that version and refuses a package whose checksum doesn't match. So:</p>
+  <ul>
+    <li><strong>Commit it.</strong> Everyone, and CI, then runs the same provider version, and a tampered download is refused.</li>
+    <li>To move to a newer allowed version, run <code>terraform init -upgrade</code> and commit the changed lock file in its own pull request.</li>
+    <li>It records checksums only for the platforms that ran init. Your Mac is <code>darwin_arm64</code>; GitHub's runners are <code>linux_amd64</code> or <code>linux_arm64</code>. Add them once with <code>terraform providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64</code>, or CI fails with a checksum mismatch.</li>
+  </ul>
+  <p>The lock file covers providers, not modules. Modules are pinned by their <code>version</code> argument or git ref (Unit 8).</p>
+
+  <h2>7. The first resource: an image registry</h2>
+  <p><strong>Amazon ECR</strong> (Elastic Container Registry) is AWS's private Docker registry. A <strong>repository</strong> holds the versions (tags) of one image. From Unit 7, the service image is pushed here and ECS pulls it from here.</p>
+  <ul>
+    <li><code>image_tag_mutability = "IMMUTABLE"</code>: a tag, once pushed, can never point to a different image. Then a tag (the git commit) identifies exactly what ran, which you'll want during an incident.</li>
+    <li><code>scan_on_push</code>: basic vulnerability scanning of each pushed image.</li>
+    <li><code>force_delete = true</code>: lets destroy delete the repository even if it holds images. Without it, destroy fails on a non-empty repository. That's a safety feature you're turning off, which is right only for something disposable.</li>
+    <li>A <strong>lifecycle policy</strong> on the repository expires old images so storage doesn't grow forever. (Not to be confused with Terraform's <code>lifecycle</code> meta-argument block; same word, unrelated.)</li>
+  </ul>
+  <p>It's a good first resource: free when empty, created in seconds, and it shows a dependency and a replacement in the lab.</p>
+
+  <h2>8. When something makes no sense: TF_LOG</h2>
+  <p>Terraform and the provider log their work, including every AWS API request and response, at levels <code>TRACE</code>, <code>DEBUG</code>, <code>INFO</code>, <code>WARN</code> and <code>ERROR</code>:</p>
+<pre><code>TF_LOG=DEBUG TF_LOG_PATH=/tmp/tf-debug.log terraform plan
+TF_LOG_PROVIDER=DEBUG terraform apply      <span class="c"># only the provider's logs</span></code></pre>
+  <p>Use it when an error message is vague: the log shows which API call failed and AWS's exact response. Write the log outside the repo, as above, because your <code>.gitignore</code> doesn't cover it. Delete it afterwards, and never attach it to a ticket unredacted: it can contain request bodies and tokens.</p>
+
+  <div class="callout team">
+    <strong>What they mean when they say…</strong>
+    <dl>
+      <dt>Did you read the plan?</dt>
+      <dd>Specifically the replaces and destroys. "It said 1 to destroy and I didn't notice" is how outages start.</dd>
+      <dt>That forces a replacement.</dt>
+      <dd>Changing this argument deletes and re-creates the object. Ask what lives inside it (data, images, a DNS name) before applying.</dd>
+      <dt>Apply the saved plan.</dt>
+      <dd><code>plan -out</code> then <code>apply tfplan</code>, so what runs is exactly what was reviewed, not a fresh plan that might differ.</dd>
+      <dt>Pin your providers.</dt>
+      <dd>A <code>~&gt;</code> constraint plus a committed lock file, so a provider upgrade only happens in a reviewed change.</dd>
+      <dt>It's a provider bug.</dt>
+      <dd>Terraform core is fine; the AWS provider handles this resource wrongly. Look up the provider's GitHub issues, and pin around it.</dd>
+      <dt>Turn on TF_LOG.</dt>
+      <dd>Get the raw API calls to see what really failed.</dd>
+    </dl>
+  </div>
+
+  <h2>Summary</h2>
+  <ul>
+    <li>A configuration is the <code>.tf</code> files of one folder. Resources have a type and a local name; together they're the address.</li>
+    <li>init downloads providers and writes the lock file; plan reads AWS and proposes actions; apply does them; destroy removes everything in state.</li>
+    <li>Read every plan: <code>+</code> create, <code>~</code> update, <code>-/+</code> replace (read twice), <code>-</code> destroy.</li>
+    <li>References build the dependency graph; <code>depends_on</code> is for the rare hidden dependency.</li>
+    <li>Pin with <code>~&gt;</code>, commit <code>.terraform.lock.hcl</code>, lock all platforms CI uses.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="../unit-02-aws-account/project.html">← Unit 2</a>
+    <a class="btn" href="quiz.html">Quiz →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>trackLesson(3)</script>
+</body>
+</html>

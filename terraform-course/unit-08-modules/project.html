@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 8 · Project: Two modules, no downtime</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://developer.hashicorp.com/terraform/language/modules/develop/refactoring" target="_blank">Refactoring ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/language/tests" target="_blank">Tests ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/language/modules/develop/structure" target="_blank">Module structure ↗</a>
+</header>
+<main>
+  <h1>Unit 8 · Project: Two modules, no downtime</h1>
+  <p class="subtitle">With the service running, extract <code>modules/network</code> and <code>modules/service</code>, and prove the refactor is a no-op by curling the service throughout. Then write tests for both modules.</p>
+
+  <div class="objectives">
+    <strong>Deliverables:</strong> <code>modules/network/</code> and <code>modules/service/</code> (main, variables, outputs, versions, <code>tests/</code>), <code>envs/dev/main.tf</code> calling them, <code>envs/dev/moved.tf</code>.<br>
+    <strong>Compare with:</strong> <code>unit-08-modules/solution/</code>.<br>
+    <strong>Time:</strong> about 3.5 hours. <strong>Cost:</strong> about 0.05 USD per hour while dev is up; the tests cost nothing.
+  </div>
+
+  <h2>Lab</h2>
+  <div class="steps">
+    <div class="step">
+      <h3>Start from a running service</h3>
+<pre><code>make up
+curl -s $(make -s url)/; echo
+terraform -chdir=envs/dev state list | wc -l
+terraform -chdir=envs/dev output -raw service_url &gt; /tmp/url-before</code></pre>
+      <p>In a second terminal, keep a loop running for the whole refactor and note any non-200:</p>
+<pre><code>while true; do curl -s -o /dev/null -w '%{http_code}\n' $(cat /tmp/url-before)/; sleep 1; done | uniq -c</code></pre>
+    </div>
+    <div class="step">
+      <h3>The network module</h3>
+      <p>Create <code>modules/network/</code>. Move the VPC, gateway, subnets, route table, route, associations and default security group there from <code>network.tf</code>. The module computes its own zones and subnet map (the data source and the <code>cidrsubnet</code> local move with it). Inputs <code>name</code>, <code>vpc_cidr</code>, <code>az_count</code> with their validations; outputs <code>vpc_id</code>, <code>public_subnet_ids</code> (a list, in zone order), <code>azs</code>, <code>public_subnet_cidrs</code>. <code>versions.tf</code> with a provider range, no provider block.</p>
+    </div>
+    <div class="step">
+      <h3>The service module</h3>
+      <p>Create <code>modules/service/</code> with everything from <code>service.tf</code> plus the two security groups and their four rules. Inputs from lesson section 2, including <code>image</code> (the full image reference, so the module doesn't care where the registry is) and validations on <code>name</code> length and the number of subnets. Outputs: <code>url</code>, <code>cluster_name</code>, <code>service_name</code>, <code>log_group_name</code>, <code>alb_arn_suffix</code>, <code>target_group_arn_suffix</code>, <code>task_execution_role_name</code>.</p>
+      <p>The module needs the account ID for the trust policy condition: give it its own <code>data "aws_caller_identity"</code> rather than a new input.</p>
+    </div>
+    <div class="step">
+      <h3>Call them, then plan without moved blocks</h3>
+      <p>Replace the root's resources with the two <code>module</code> blocks; keep the registry in the root. Point the root's outputs at module outputs. Then:</p>
+<pre><code>terraform -chdir=envs/dev init      <span class="c"># installs the local modules</span>
+terraform -chdir=envs/dev plan | tail -3</code></pre>
+      <p>Look at the summary: roughly twenty-five to add and twenty-five to destroy. That's the whole service, gone and back. Don't apply.</p>
+    </div>
+    <div class="step">
+      <h3>moved.tf until the plan is clean</h3>
+      <p>Write one <code>moved</code> block per moved resource. Run <code>terraform state list</code> to get every old address; don't guess. Plan again and iterate until the summary reads <em>0 to add, 0 to change, 0 to destroy</em> with only moves. Common causes of leftovers: a different tag, a name built differently, a <code>for_each</code> key that changed.</p>
+<pre><code>terraform -chdir=envs/dev plan -out=tfplan
+terraform -chdir=envs/dev apply tfplan
+diff &lt;(terraform -chdir=envs/dev output -raw service_url) /tmp/url-before &amp;&amp; echo same URL</code></pre>
+      <p>Check the curl loop: it should show only 200s.</p>
+    </div>
+    <div class="step">
+      <h3>Tests for network</h3>
+      <p><code>modules/network/tests/network.tftest.hcl</code>, with <code>mock_provider "aws"</code>. The zones data source returns a random list under a mock, so give it real-looking names with <code>override_data</code> (or <code>mock_data</code>). Runs:</p>
+      <ul>
+        <li>Two zones by default: two subnets, CIDRs <code>10.20.0.0/24</code> and <code>10.20.1.0/24</code>.</li>
+        <li><code>az_count = 3</code>: three subnets.</li>
+        <li>A /24 VPC is rejected (<code>expect_failures</code>).</li>
+        <li><code>az_count = 1</code> is rejected.</li>
+      </ul>
+<pre><code>cd modules/network &amp;&amp; terraform init &amp;&amp; terraform test</code></pre>
+    </div>
+    <div class="step">
+      <h3>Tests for service</h3>
+      <p>Runs that check: the container runs the image passed in, with a read-only root filesystem, on ARM64; the health check path is <code>/healthz</code> and the circuit breaker rolls back; the task ingress rule has no CIDR; one subnet is rejected. You'll find the mocked <code>aws_iam_policy_document</code> returns random text where JSON is expected. Fix it with <code>mock_data</code> returning a valid empty policy.</p>
+      <p>Then break the module on purpose (change the health check path) and see the test fail. Put it back.</p>
+    </div>
+    <div class="step">
+      <h3>Clean up, commit</h3>
+      <p>Delete the module folders' <code>.terraform/</code> and lock files: modules aren't run on their own, so their lock files aren't committed. Update the README's layout table.</p>
+<pre><code>make down
+git add -A &amp;&amp; git status &amp;&amp; git commit -m "Extract network and service modules with tests; no-op refactor via moved blocks"</code></pre>
+    </div>
+  </div>
+
+  <h2>Interview drill</h2>
+  <div class="callout drill">
+    <strong>Design review, 10 minutes</strong>
+    "A team has one 3,000-line root module for their whole platform: three services, a database, the network. Plans take eight minutes and everyone's afraid to touch it. They ask you how to split it up without an outage." Explain your approach, then answer: "Should each service be a module, or its own root module with its own state?"
+  </div>
+  <table class="rubric">
+    <tr><th>Score yourself</th><th>0</th><th>1</th><th>2</th></tr>
+    <tr><td>Safety</td><td>"Rewrite it"</td><td>Mentioned moved blocks</td><td>Moved blocks, a no-op plan as the bar for each step, small steps each applied before the next</td></tr>
+    <tr><td>Boundaries</td><td>No reasoning</td><td>"By resource type"</td><td>By ownership and rate of change: network, data, each service; small interfaces</td></tr>
+    <tr><td>Modules vs states</td><td>Confused the two</td><td>"Separate states are better"</td><td>Modules split code; separate root modules split state, blast radius and plan time. Cross-state moves need <code>removed</code> + <code>import</code> (or state commands). Data passed by lookups or outputs</td></tr>
+    <tr><td>Proof</td><td>None</td><td>"Test it"</td><td><code>terraform test</code> on the new modules, plans reviewed, dev first</td></tr>
+  </table>
+  <p>7 to 8: ready. 4 to 6: re-read sections 2 and 4. Under 4: redo the moved.tf step and count the moves.</p>
+  <details class="answer"><summary>Model answer</summary>
+    <p>"Two separate problems: the code is hard to work with, and one state means every plan reads everything and every mistake can reach everything.</p>
+    <p>For the code, extract modules one at a time: network first since everything depends on it, then each service. Each step is a pull request with the module, its tests and moved blocks, and the bar is a plan that shows only moves. Applied before the next step starts. No step changes behaviour.</p>
+    <p>For the state, split along ownership and rate of change: a network root that changes rarely, a data root with the database and <code>prevent_destroy</code>, and a root per service, or per team. That cuts plan time and blast radius: a service change can't touch the database. Moving resources between states is the delicate part: a <code>removed</code> block with <code>destroy = false</code> in the old root and an <code>import</code> block in the new one, applied in that order, both reviewed. The service roots then find the network with data sources by tag or name, rather than reading the network's whole state.</p>
+    <p>So: modules for every service, yes. Separate states for groups that change independently, yes, but not one per resource; too many states means too many applies to coordinate."</p>
+  </details>
+
+  <h2>Done when</h2>
+  <ul class="checklist" data-unit="8">
+    <li>Both modules exist with variables, outputs, validations and no provider blocks.</li>
+    <li>The refactor plan showed only moves; after apply the URL was the same and the curl loop saw no errors.</li>
+    <li><code>terraform test</code> passes in both modules, and failed when you broke the health check path.</li>
+    <li>Module lock files and <code>.terraform/</code> aren't committed; dev is down.</li>
+    <li>You did the design review drill and scored yourself.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="quiz.html">← Quiz</a>
+    <a class="btn" href="../unit-09-environments/lesson.html">Unit 9: Environments →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+</body>
+</html>

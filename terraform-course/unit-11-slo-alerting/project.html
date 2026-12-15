@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 11 · Project: SLOs as code, and a game day</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_metric_alarm" target="_blank">aws_cloudwatch_metric_alarm ↗</a>
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_composite_alarm" target="_blank">aws_cloudwatch_composite_alarm ↗</a>
+  <a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html" target="_blank">Metric math ↗</a>
+  <a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CWL_QuerySyntax.html" target="_blank">Logs Insights syntax ↗</a>
+</header>
+<main>
+  <h1>Unit 11 · Project: SLOs as code, and a game day</h1>
+  <p class="subtitle">Write <code>docs/slo.md</code> first, then the <code>observability</code> module that implements it, with tests. Ship it through the pipeline, then break prod on purpose and time the alert.</p>
+
+  <div class="objectives">
+    <strong>Deliverables:</strong> <code>docs/slo.md</code>, <code>modules/observability/</code> (alarms, composite alarms, SNS, dashboard, saved queries, tests), wired into both environments; <code>docs/runbook.md</code>; <code>scripts/traffic.sh</code> and <code>make traffic</code>; ADR 0006; one written game day.<br>
+    <strong>Compare with:</strong> <code>unit-11-slo-alerting/solution/</code>.<br>
+    <strong>Time:</strong> about 5 hours, in two sittings (the game day needs about an hour of the service running). <strong>Cost:</strong> environments as before, plus alarms prorated, cents.
+  </div>
+
+  <h2>Lab</h2>
+  <div class="steps">
+    <div class="step">
+      <h3>Write the SLO before the code</h3>
+      <p><code>docs/slo.md</code>: the SLI formula and why it's measured at the load balancer; the target and its reasoning (what 99.5% allows per month, why not 99.9%); the alert table with thresholds you computed by hand; what isn't covered. One page. The module's job is to match this document.</p>
+    </div>
+    <div class="step">
+      <h3>The module skeleton and alerts</h3>
+      <p><code>modules/observability/</code> with inputs from the service module's outputs (<code>alb_arn_suffix</code>, <code>target_group_arn_suffix</code>, <code>cluster_name</code>, <code>service_name</code>, <code>log_group_name</code>), plus <code>name</code>, <code>alert_email</code> (default null, <strong>sensitive</strong>), <code>slo_target</code> (validated: above 0.9, below 1), <code>min_requests</code>, <code>latency_p99_seconds</code>.</p>
+      <ul>
+        <li>The SNS topic and an email subscription with <code>count</code> on whether the email is set. Since the email is sensitive and <code>count</code> can't be, wrap the test in <code>nonsensitive()</code>: whether an email is set isn't a secret.</li>
+        <li><code>local.burn_alerts</code> and <code>local.windows</code> (lesson section 3), the error-ratio alarms with <code>for_each</code> over the windows, and the composite alarms with <code>for_each</code> over the alerts.</li>
+        <li>The no-healthy-tasks and p99 latency alarms.</li>
+        <li>Two saved Logs Insights queries.</li>
+      </ul>
+    </div>
+    <div class="step">
+      <h3>The dashboard</h3>
+      <p><code>dashboard.tf</code> with <code>jsonencode</code>: a text widget stating the SLO; requests and 5xx per minute; the error ratio over 5 minutes and 1 hour, with horizontal annotations at both burn thresholds; p50/p90/p99 response time; healthy tasks; task CPU and memory from <code>AWS/ECS</code>. Output the console URL. The widget JSON format is in the CloudWatch API reference under "Dashboard body structure and syntax".</p>
+    </div>
+    <div class="step">
+      <h3>Tests</h3>
+      <p><code>tests/observability.tftest.hcl</code> with a mocked provider. Assert: the fast and slow thresholds are 7.2% and 3% at the default target (output them, and compare with a small tolerance: these are floating-point numbers); there are four window alarms with periods of 5 minutes, 1 hour, 30 minutes and 6 hours; no subscription is created when the email is null or <code>""</code>, and one is when it's set; an SLO of 1.0 is rejected. Then add one of your own, for example that the thresholds become 1.44% and 0.6% at 99.9%. Run <code>terraform test</code>.</p>
+    </div>
+    <div class="step">
+      <h3>Wire it in and ship it</h3>
+      <p>Call the module from both environments with <code>alert_email = var.alert_email</code> (add the variable, sensitive, default null; put your address in each env's git-ignored <code>terraform.tfvars</code>, and commit a <code>.example</code>). In the workflow, pass <code>TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}</code> to plan and apply steps, and add the <code>ALERT_EMAIL</code> repository <em>secret</em>, not a variable: GitHub prints step environment values in logs, and secrets are masked.</p>
+      <p>Open a pull request. In the plan summary, the subscription's <code>endpoint</code> should show as <code>(sensitive value)</code>. Merge, approve prod, and confirm the subscription email when it arrives.</p>
+    </div>
+    <div class="step">
+      <h3>Runbook and traffic script</h3>
+      <p><code>docs/runbook.md</code>: what to check, in order, for each alert that notifies (fast or slow burn, no healthy tasks, p99). <code>scripts/traffic.sh &lt;url&gt; [rps]</code>: sends a steady rate and prints successes and failures per second. A <code>make traffic</code> target that reads the URL from the environment's output.</p>
+    </div>
+    <div class="step">
+      <h3>Game day</h3>
+      <p>On prod, or dev if you prefer, with alerts confirmed:</p>
+      <ol>
+        <li>Copy <code>docs/game-days/TEMPLATE.md</code>; write the hypothesis with a predicted time to alert (use the quiz's arithmetic).</li>
+        <li>Start <code>make traffic ENV=prod RPS=5</code> and leave it running. Wait 10 minutes for a clean baseline on the dashboard.</li>
+        <li>Inject the fault: <code>make up ENV=prod FAIL_RATE=0.2</code>, locally with your own credentials, as a game-day exception. Note the time the new tasks are serving.</li>
+        <li>Watch the dashboard and the alarm states. Note when each window alarm goes to ALARM and when the email arrives.</li>
+        <li>Remove the fault (<code>make up ENV=prod</code>), note when the alert clears.</li>
+        <li>Fill in the timeline, the budget spent, and what surprised you. Run the saved 5xx query and paste a sample.</li>
+      </ol>
+    </div>
+    <div class="step">
+      <h3>Optional: Grafana</h3>
+      <p>Run Grafana locally (<code>docker run -p 3000:3000 grafana/grafana</code>), add a CloudWatch data source using your SSO profile's credentials, and rebuild the error-ratio graph. Compare the effort with the dashboard-as-code. Stop the container afterwards.</p>
+    </div>
+    <div class="step">
+      <h3>ADR 6, teardown</h3>
+      <p>ADR 6: why this SLI and target, why burn-rate alerts, what was adapted from the Workbook. Merge through the pipeline, then run the teardown workflow.</p>
+    </div>
+  </div>
+
+  <h2>Interview drill</h2>
+  <div class="callout drill">
+    <strong>SLO design, 15 minutes</strong>
+    "Our checkout API alerts when the 5xx rate is above 1% for 5 minutes. On-call gets paged three times a week, mostly for blips that recover by themselves, and last month a slow leak of 0.8% errors lasted four days and nobody noticed. Fix our alerting." Then: "Product wants 99.99%. What do you say?"
+  </div>
+  <table class="rubric">
+    <tr><th>Score yourself</th><th>0</th><th>1</th><th>2</th></tr>
+    <tr><td>Diagnosis</td><td>"Raise the threshold"</td><td>Named the noisy alert</td><td>Short window with no budget context causes both: pages on blips, blind to slow leaks below 1%</td></tr>
+    <tr><td>SLI and SLO</td><td>Skipped</td><td>"Set an SLO"</td><td>User-facing SLI (measured at the edge, 5xx only), target with a reason, error budget stated</td></tr>
+    <tr><td>Alerts</td><td>One new threshold</td><td>"Burn rate"</td><td>Multiwindow multi-burn-rate: page at 14.4× (1 h/5 min) and 6× (6 h/30 min), ticket at 1× (3 d/6 h); showed the 0.8% leak is caught</td></tr>
+    <tr><td>99.99%</td><td>"OK"</td><td>"Too expensive"</td><td>4.3 minutes a month; what it would take (multi-region, no manual steps in recovery); asks what users actually need; ties to cost and the error budget policy</td></tr>
+  </table>
+  <p>7 to 8: ready. 4 to 6: re-read section 3 and redo the threshold arithmetic. Under 4: re-read the Workbook chapter.</p>
+  <details class="answer"><summary>Model answer</summary>
+    <p>"The current alert has no idea of how much failure is acceptable, so it fails in two ways: a 2% spike for 5 minutes pages, though it barely dents a monthly target, and 0.8% for four days never crosses 1%, though it does real damage.</p>
+    <p>First an SLO. Measure at the load balancer or API gateway, so we see what customers see; count 5xx, not 4xx. Say 99.9% of checkout requests over 30 days, so a 0.1% error budget. Then alert on burn rate, as in the SRE Workbook: page when the budget burns at 14.4 times the sustainable rate over an hour and is still burning over the last 5 minutes; page at 6 times over 6 hours and 30 minutes; ticket at 1 times over 3 days and 6 hours. A 2% blip for 5 minutes moves the 1-hour window to about 0.17%, far below the 1.44% fast threshold: no page. The 0.8% leak is 8 times the budget rate: the 6-hour alert pages within a few hours. Both problems fixed by the same design.</p>
+    <p>On 99.99%: that's about 4 minutes of total failure a month. One bad deploy blows it. It would need multi-region, automated rollbacks, no single points of failure, and costs several times more. I'd ask what users notice: if they retry and the checkout succeeds, 99.9% may be indistinguishable. And I'd agree an error budget policy, what we do when it's spent, before agreeing the number."</p>
+  </details>
+
+  <h2>Done when</h2>
+  <ul class="checklist" data-unit="11">
+    <li><code>docs/slo.md</code> exists and the module's thresholds match it; module tests check the arithmetic.</li>
+    <li>Both environments have the alarms, dashboard and queries, deployed by the pipeline; the alert email doesn't appear in any public log or summary.</li>
+    <li>You confirmed the SNS subscription.</li>
+    <li>A game day is written up with predicted and measured times to alert and to clear.</li>
+    <li>ADR 6 is merged; the teardown ran.</li>
+    <li>You did the SLO design drill and scored yourself.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="quiz.html">← Quiz</a>
+    <a class="btn" href="../unit-12-hardening/lesson.html">Unit 12: Hardening and wrap-up →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+</body>
+</html>

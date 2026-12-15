@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 11 · SLOs and alerting</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://sre.google/sre-book/service-level-objectives/" target="_blank">SRE book: SLOs ↗</a>
+  <a href="https://sre.google/workbook/alerting-on-slos/" target="_blank">Workbook: Alerting on SLOs ↗</a>
+  <a href="https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html" target="_blank">ALB metrics ↗</a>
+  <a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html" target="_blank">CloudWatch alarms ↗</a>
+</header>
+<main>
+  <h1>Unit 11 · SLOs and alerting</h1>
+  <p class="subtitle">This unit is the core of the SRE track. You'll define what "working" means as a number, turn it into alerts that fire for real problems and stay quiet otherwise, and put all of it in a Terraform module. Then you'll break the service on purpose and time how long the alert takes.</p>
+
+  <div class="objectives">
+    <strong>By the end of this unit you can:</strong>
+    <ul>
+      <li>Define SLI, SLO, SLA and error budget, and choose an SLI and a target for a service, with reasons.</li>
+      <li>Explain CloudWatch metrics, dimensions, statistics, alarms, metric math and composite alarms.</li>
+      <li>Derive multiwindow, multi-burn-rate alert thresholds from an SLO, and explain why each window exists.</li>
+      <li>Build alarms, a dashboard and saved log queries as a Terraform module, with tests.</li>
+      <li>Run a game day and write it up.</li>
+    </ul>
+  </div>
+
+  <h2>1. SLI, SLO, error budget</h2>
+  <p>From the Google SRE book:</p>
+  <ul>
+    <li>A <strong>service level indicator (SLI)</strong> is a measured fraction of good events: good requests divided by all requests.</li>
+    <li>A <strong>service level objective (SLO)</strong> is a target for an SLI over a window: "99.5% of requests succeed, over a rolling 30 days".</li>
+    <li>An <strong>SLA</strong> (service level agreement) is a contract with consequences, usually money, if an SLO-like target is missed. You don't have one; SREs usually set the SLO tighter than any SLA.</li>
+    <li>The <strong>error budget</strong> is <code>1 − SLO</code>: the failure you're allowed. At 99.5%, 0.5% of requests may fail. While budget remains, ship; when it's spent, slow down and fix reliability. It turns "is this reliable enough?" from an argument into a number.</li>
+  </ul>
+  <p><strong>This project's SLI:</strong></p>
+<pre><code>availability = 1 − (HTTPCode_Target_5XX_Count + HTTPCode_ELB_5XX_Count) / RequestCount</code></pre>
+  <ul>
+    <li><strong>Measured at the load balancer</strong>, close to the user. Measuring inside the service misses the requests it never saw: when no task is healthy, the ALB answers 503 itself. That's why load balancer 5xx counts too.</li>
+    <li><strong>4xx are not failures.</strong> A request for a page that doesn't exist is the client's error.</li>
+    <li><strong>Request-based</strong>, not time-based: hours with no traffic count neither for nor against, which suits environments that are destroyed every night.</li>
+  </ul>
+  <p><strong>Target: 99.5%.</strong> That's about 3.6 hours of full outage per 30 days. 99.9% (43 minutes) would be spent by one bad deploy that takes 20 minutes to notice and roll back, with one region, plain HTTP and nobody on call. Pick a target the system can meet and users would notice missing, not the most nines you can say. <code>docs/slo.md</code> in the repo records this reasoning.</p>
+
+  <h2>2. CloudWatch metrics and alarms</h2>
+  <p><strong>CloudWatch</strong> is AWS's monitoring service. The parts you need:</p>
+  <ul>
+    <li>A <strong>metric</strong> is a time series, identified by a <strong>namespace</strong> (<code>AWS/ApplicationELB</code>), a name (<code>RequestCount</code>) and <strong>dimensions</strong> (key-value pairs, here <code>LoadBalancer</code> and <code>TargetGroup</code>, whose values are the resources' <code>arn_suffix</code>). AWS services publish many metrics for free; the ALB's are every minute.</li>
+    <li>A <strong>statistic</strong> aggregates data points over a <strong>period</strong>: <code>Sum</code> of requests over 5 minutes, <code>Maximum</code> healthy hosts over 1 minute, the <code>p99</code> percentile of response time.</li>
+    <li>An <strong>alarm</strong> watches one metric, or a <strong>metric math</strong> expression over several, and has a state: <code>OK</code>, <code>ALARM</code> or <code>INSUFFICIENT_DATA</code>. For periods of a minute or more, CloudWatch evaluates it <em>every minute</em> over the latest period, so a 1-hour period is a sliding 1-hour window. On a state change it runs actions, here publishing to an SNS topic.</li>
+    <li><code>treat_missing_data</code> decides what no data means. No requests means no errors: <code>notBreaching</code>. No healthy-host data means something is very wrong: <code>breaching</code>.</li>
+    <li>A <strong>composite alarm</strong> combines other alarms' states with <code>AND</code>, <code>OR</code>, <code>NOT</code>. It's how you require two windows at once.</li>
+    <li><strong>SNS</strong> (Simple Notification Service) is a publish-subscribe service: alarms publish to a <strong>topic</strong>, and <strong>subscriptions</strong> deliver to email, SMS, HTTPS endpoints, chat tools. An email subscription stays <em>pending</em> until someone clicks the confirmation link AWS sends; Terraform can't click it.</li>
+  </ul>
+  <p>The error ratio as metric math, inside one alarm:</p>
+<pre><code>metric_query {
+  id          = <span class="s">"ratio"</span>
+  expression  = <span class="s">"IF(req &gt;= 20, (FILL(t5xx, 0) + FILL(lb5xx, 0)) / req, 0)"</span>
+  return_data = <span class="k">true</span>
+}
+metric_query { id = <span class="s">"req"</span>   metric { metric_name = <span class="s">"RequestCount"</span> ... } }
+metric_query { id = <span class="s">"t5xx"</span>  metric { metric_name = <span class="s">"HTTPCode_Target_5XX_Count"</span> ... } }
+metric_query { id = <span class="s">"lb5xx"</span> metric { metric_name = <span class="s">"HTTPCode_ELB_5XX_Count"</span> ... } }</code></pre>
+  <p><code>FILL(x, 0)</code> is needed because the ALB publishes no 5xx data point at all when there were no 5xx, which would make the sum empty. <code>IF(req &gt;= 20, ...)</code> is a low-traffic guard: with 3 requests and 1 failure, the ratio is 33%, which would page someone at 3 a.m. for one bad request.</p>
+
+  <h2>3. Burn rate</h2>
+  <p>The naive alert, "error ratio above 0.5% for 5 minutes", fires on every small blip (most of which don't threaten the 30-day SLO) and, if you raise the threshold to quiet it, misses slow leaks. The SRE Workbook's chapter <em>Alerting on SLOs</em> walks through why, and lands on <strong>burn rate</strong>: how fast you're spending the error budget relative to the rate that would spend it exactly over the SLO window.</p>
+<pre><code>burn rate = error ratio / (1 − SLO)
+
+burn rate 1    → budget spent in exactly 30 days
+burn rate 14.4 → error ratio 14.4 × 0.5% = 7.2%; spends 2% of the budget per hour
+budget spent   = burn rate × window / 30 days = 14.4 × 1 h / 720 h = 2%</code></pre>
+  <p>The Workbook's recommended starting point (its table 5-8, written for a 99.9% SLO; the burn rates carry over to any target), and what this project does with it:</p>
+  <table>
+    <tr><th>Burn rate</th><th>Long window</th><th>Short window</th><th>Budget spent when it fires</th><th>Workbook</th><th>This project (error ratio at 99.5%)</th></tr>
+    <tr><td>14.4</td><td>1 hour</td><td>5 minutes</td><td>2%</td><td>Page</td><td>Page: "fast burn", 7.2%</td></tr>
+    <tr><td>6</td><td>6 hours</td><td>30 minutes</td><td>5%</td><td>Page</td><td>Ticket: "slow burn", 3%</td></tr>
+    <tr><td>1</td><td>3 days</td><td>6 hours</td><td>10%</td><td>Ticket</td><td>Left out</td></tr>
+  </table>
+  <p>Two deliberate changes, both recorded in <code>docs/slo.md</code>. Nobody is on call for this project, so the 6-hour alert is a ticket rather than a page. And the 3-day alert is left out because it can't do anything useful here: the environments are destroyed every night, so a 3-day window never fills. On a service that runs continuously you'd keep all three.</p>
+  <ul>
+    <li><strong>The long window</strong> says the problem is big enough to matter: a two-minute spike doesn't move a 1-hour average past 7.2%.</li>
+    <li><strong>The short window</strong> says it's still happening. Without it, the alert would keep firing for up to an hour after you fixed things, because the 1-hour average takes that long to fall. With it, the alert clears minutes after the fix.</li>
+    <li>Each window is one metric alarm on the error-ratio expression; the alert is a composite alarm requiring both. Only the composites notify anyone.</li>
+  </ul>
+  <p>In Terraform, a map of alerts becomes a map of windows with a <code>for</code> expression, and both are <code>for_each</code>:</p>
+<pre><code><span class="k">locals</span> {
+  burn_alerts = {
+    fast = { burn_rate = 14.4, long_period = 3600,  short_period = 300 }
+    slow = { burn_rate = 6,    long_period = 21600, short_period = 1800 }
+  }
+  windows = <span class="f">merge</span>([for k, a in local.burn_alerts : {
+    <span class="s">"${k}-long"</span>  = { alert = k, period = a.long_period,  threshold = a.burn_rate * local.error_budget }
+    <span class="s">"${k}-short"</span> = { alert = k, period = a.short_period, threshold = a.burn_rate * local.error_budget }
+  }]...)                    <span class="c"># ... spreads the list into merge's arguments</span>
+}</code></pre>
+  <p>Change <code>slo_target</code> and every threshold follows. With the SLO in code, the arithmetic can't drift from the document, and a test can check it.</p>
+
+  <h2>4. Two alerts that aren't SLOs</h2>
+  <ul>
+    <li><strong>No healthy tasks</strong> for 3 minutes (<code>HealthyHostCount</code> maximum below 1, missing data counts as breaching). With no traffic, the error ratio can't see an outage; this can.</li>
+    <li><strong>p99 latency</strong> above 500 ms for 15 minutes. Latency has no SLO here; it's a plain threshold, documented as such. <code>evaluate_low_sample_count_percentiles = "ignore"</code> stops it firing when a percentile is computed from a handful of requests.</li>
+  </ul>
+  <p>Every alert that notifies a person should come with a runbook entry. The alarm descriptions point to <code>docs/runbook.md</code>.</p>
+
+  <h2>5. Dashboard and log queries</h2>
+  <p><code>aws_cloudwatch_dashboard</code> takes a <code>dashboard_body</code>: JSON describing widgets (graphs, numbers, text) on a 24-column grid. Writing it with <code>jsonencode</code> over HCL lets the dashboard use the same expression and thresholds as the alarms, so they agree. This one shows requests and 5xx, the error ratio against both burn thresholds, latency percentiles, healthy tasks, and task CPU and memory (<code>AWS/ECS</code>, free). The first three dashboards in an account are free.</p>
+  <p><strong>CloudWatch Logs Insights</strong> is a query language over log groups. Because the service logs JSON, fields are queryable directly. <code>aws_cloudwatch_query_definition</code> saves queries in the console: the latest 5xx requests, and p50/p99 latency by version, which answers "is it the new deploy?" in one click. Queries are billed per GB scanned; at this project's log volume, fractions of a cent.</p>
+  <p><strong>Grafana (stretch).</strong> Everything here is also readable from Grafana through its CloudWatch data source. Amazon Managed Grafana is billed per user per month; a local Grafana in Docker with your SSO credentials costs only the CloudWatch API calls. The <a href="project.html">project</a> has an optional step. The alarms stay in CloudWatch either way: they're what pages.</p>
+
+  <h2>6. Game days</h2>
+  <p>An alert you've never seen fire is a hypothesis. A <strong>game day</strong> tests it: inject a known fault in a controlled way, predict what should happen, measure what does. The service supports two faults through Terraform variables: <code>FAIL_RATE</code> (fraction of requests answering 500) and <code>EXTRA_LATENCY_MS</code>. A fault is a deploy like any other, so you also see how long a deploy takes to make it real.</p>
+  <p>Write each one up with <code>docs/game-days/TEMPLATE.md</code>: hypothesis, timeline, results, follow-ups. Results often differ from the prediction. For instance, at 20% errors the fast burn needs the 1-hour window's average over 7.2%, which takes about 22 minutes of failures, not 5. In an interview, a measured number like this shows you tested the alert instead of assuming it works. Write it <strong>blameless</strong>: about what the system allowed, not who did what.</p>
+
+  <div class="callout team">
+    <strong>What they mean when they say…</strong>
+    <dl>
+      <dt>What's the SLO?</dt>
+      <dd>A target for a user-facing SLI over a window, with an error budget. Not "uptime" in general.</dd>
+      <dt>We're out of error budget.</dt>
+      <dd>The SLO was missed or nearly so; feature work slows until reliability work restores it.</dd>
+      <dt>Page on burn rate, not on errors.</dt>
+      <dd>Alert on how fast the budget is going, with a long and a short window, not on every spike.</dd>
+      <dt>Is it actionable?</dt>
+      <dd>Every page should need a human now and have a runbook. Otherwise it's a ticket or a dashboard.</dd>
+      <dt>Alert fatigue.</dt>
+      <dd>Too many non-actionable alerts, so people stop reacting to all of them.</dd>
+      <dt>Let's do a game day.</dt>
+      <dd>Break it on purpose, in a controlled way, to prove detection and response work.</dd>
+    </dl>
+  </div>
+
+  <h2>Summary</h2>
+  <ul>
+    <li>SLI = good/total; SLO = target over 30 days; error budget = 1 − SLO. 99.5% here, measured at the load balancer, 4xx excluded.</li>
+    <li>CloudWatch: metrics with dimensions, statistics over periods, alarms evaluated every minute, metric math, composite alarms, SNS for delivery.</li>
+    <li>Burn rate = error ratio ÷ budget. Fast: 14.4× over 1 h and 5 min, page. Slow: 6× over 6 h and 30 min, a ticket here (a page in the Workbook). Both windows must agree.</li>
+    <li>Extra alerts for no healthy tasks and p99 latency; a dashboard and saved queries from the same expressions; a runbook for every page.</li>
+    <li>Game days turn alerts from hypotheses into measured facts.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="../unit-10-ci-oidc/project.html">← Unit 10</a>
+    <a class="btn" href="quiz.html">Quiz →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>trackLesson(11)</script>
+</body>
+</html>

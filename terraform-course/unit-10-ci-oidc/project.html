@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 10 · Project: The pipeline</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://github.com/aws-actions/configure-aws-credentials" target="_blank">configure-aws-credentials ↗</a>
+  <a href="https://github.com/gitleaks/gitleaks" target="_blank">gitleaks ↗</a>
+  <a href="https://github.com/terraform-linters/tflint-ruleset-aws" target="_blank">tflint AWS ruleset ↗</a>
+  <a href="https://github.com/rhysd/actionlint" target="_blank">actionlint ↗</a>
+</header>
+<main>
+  <h1>Unit 10 · Project: The pipeline</h1>
+  <p class="subtitle">Create the OIDC provider and three CI roles, scan and publish the repo, set up GitHub environments, and write the two workflows. By the end, merging a pull request deploys dev on its own and prod after you click Approve.</p>
+
+  <div class="objectives">
+    <strong>Deliverables:</strong> <code>bootstrap/github-oidc.tf</code>, a <code>github_repository</code> variable and <code>ci_role_arns</code> output, <code>.tflint.hcl</code>, <code>.github/workflows/terraform.yml</code> and <code>teardown.yml</code>, ADR 0005. The repo public on GitHub.<br>
+    <strong>Compare with:</strong> <code>unit-10-ci-oidc/solution/</code>.<br>
+    <strong>Time:</strong> about 4 hours. <strong>Cost:</strong> GitHub Actions minutes are free for public repositories; AWS as before while environments are up.
+  </div>
+
+  <h2>Lab</h2>
+  <div class="steps">
+    <div class="step">
+      <h3>Lint locally first</h3>
+      <p>Install <code>tflint</code> and write <code>.tflint.hcl</code> with the <code>terraform</code> plugin (recommended preset), the AWS ruleset pinned to a version, and <code>call_module_type = "local"</code>. Then:</p>
+<pre><code>tflint --init
+tflint --recursive --config "$PWD/.tflint.hcl"</code></pre>
+      <p>Fix what it finds. Typical first findings: a variable without a type, an unused data source.</p>
+    </div>
+    <div class="step">
+      <h3>OIDC provider and roles</h3>
+      <p>In <code>bootstrap/</code>: a <code>github_repository</code> variable (validated as <code>owner/name</code>; real value in the git-ignored <code>terraform.tfvars</code>), the OIDC provider, and three roles from a <code>local.ci_roles</code> map of role suffix to trusted <code>sub</code> values, with <code>for_each</code> over it for both the trust policy documents and the roles. Attach <code>ReadOnlyAccess</code> to plan and add an inline policy for the lock files; <code>AdministratorAccess</code> to the two apply roles. Output the role ARNs.</p>
+<pre><code>terraform -chdir=bootstrap apply
+terraform -chdir=bootstrap output ci_role_arns</code></pre>
+      <p>Open one apply role in the IAM console and read the trust relationship JSON. Could any other repository assume it?</p>
+    </div>
+    <div class="step">
+      <h3>Scan, then publish</h3>
+<pre><code>gitleaks git --redact -v .
+git log --all -p | grep -nE '\b[0-9]{12}\b' | head
+git log --all --name-only --pretty=format: | sort -u | grep -E 'tfvars$|tfstate|backend\.hcl$|\.terraform/'</code></pre>
+      <p>All three must come back empty (apart from <code>.example</code> files). If not, stop and clean the history before going further. Then on GitHub: Settings → General → Danger zone → Change visibility → Public.</p>
+    </div>
+    <div class="step">
+      <h3>GitHub environments and variables</h3>
+      <p>Settings → Environments: create <code>dev</code>, <code>prod</code>, <code>dev-teardown</code>, <code>prod-teardown</code>. For all four, Deployment branches → Selected branches → <code>main</code>. For <code>prod</code> only, add yourself as a required reviewer.</p>
+      <p>Settings → Secrets and variables → Actions → <em>Variables</em>: <code>AWS_ROLE_PLAN</code>, <code>AWS_ROLE_APPLY_DEV</code>, <code>AWS_ROLE_APPLY_PROD</code>, <code>TF_STATE_BUCKET</code>. These aren't secrets: an ARN is useless without a token the trust policy accepts.</p>
+      <p>Settings → Branches: protect <code>main</code>: require a pull request and the <code>checks</code> status check. Settings → Actions → General: keep "Send write tokens to workflows from pull requests" off.</p>
+    </div>
+    <div class="step">
+      <h3>The main workflow</h3>
+      <p>Write <code>.github/workflows/terraform.yml</code> with four jobs (lesson section 1): <code>checks</code>, <code>plan</code> (matrix dev/prod, pull requests only), <code>deploy-dev</code> (push only, environment <code>dev</code>, ARM runner, builds the image if the tag is new, applies, smoke-tests with <code>curl --fail --retry</code>) and <code>deploy-prod</code> (needs deploy-dev, environment <code>prod</code>, applies the same tag passed as a job output).</p>
+      <p>Details to get right: workflow-level <code>permissions: contents: read</code> and <code>id-token: write</code> only on AWS jobs; <code>mask-aws-account-id: true</code>; the plan written to <code>$GITHUB_STEP_SUMMARY</code> with the account ID replaced; <code>backend.hcl</code> generated from the <code>.example</code> and the bucket variable; concurrency groups; <code>-lock-timeout=5m</code>; <code>terraform_wrapper: false</code> so <code>terraform output -raw</code> prints only the value.</p>
+<pre><code>actionlint .github/workflows/*.yml</code></pre>
+    </div>
+    <div class="step">
+      <h3>The teardown workflow</h3>
+      <p><code>teardown.yml</code>: on a nightly <code>schedule</code> and <code>workflow_dispatch</code>, a matrix job per environment that runs in <code>&lt;env&gt;-teardown</code>, assumes that environment's apply role, and runs <code>terraform destroy -auto-approve</code>. It shares the deploy's concurrency group.</p>
+    </div>
+    <div class="step">
+      <h3>First pull request</h3>
+<pre><code>git switch -c ci
+git add -A &amp;&amp; git commit -m "CI: checks, plans, deploys with OIDC; nightly teardown"
+git push -u origin ci
+gh pr create --fill</code></pre>
+      <p>Watch the checks and the two plans. Open a plan job's summary: you should see the plan, with <code>&lt;account&gt;</code> where the ID would be. Search the raw log for your account ID too: it should be masked.</p>
+    </div>
+    <div class="step">
+      <h3>Merge and promote</h3>
+      <p>Merge the pull request. Watch <code>deploy-dev</code> build, apply and smoke-test; <code>deploy-prod</code> then waits with "Review deployments". Curl dev, then approve prod and curl prod. Both show the same version.</p>
+    </div>
+    <div class="step">
+      <h3>Try to break the trust</h3>
+      <p>On a branch, add a job that sets <code>role-to-assume: ${{ vars.AWS_ROLE_APPLY_PROD }}</code> without an environment and push a pull request. It fails with "Not authorized to perform sts:AssumeRoleWithWebIdentity": its <code>sub</code> is <code>pull_request</code>. Close the pull request without merging and delete the branch.</p>
+    </div>
+    <div class="step">
+      <h3>Teardown, ADR 5</h3>
+      <p>Run the teardown from the Actions tab (Run workflow). Check nothing is left with the commands in <a href="../cost.html">Cost</a> section 4. Write ADR 5 (OIDC roles, the pipeline, the plan/apply gap, nightly teardown) in a pull request and merge it through the pipeline.</p>
+    </div>
+  </div>
+
+  <h2>Interview drill</h2>
+  <div class="callout drill">
+    <strong>Security review, 10 minutes</strong>
+    "Our Terraform pipeline uses an IAM user's access keys stored as GitHub secrets, with AdministratorAccess. Plans and applies both use it. What are the risks, and what would you change, in what order?"
+  </div>
+  <table class="rubric">
+    <tr><th>Score yourself</th><th>0</th><th>1</th><th>2</th></tr>
+    <tr><td>Risks</td><td>"Keys could leak"</td><td>Leak plus no expiry</td><td>Never expire, no rotation, leak via logs or a compromised action, any workflow (including PR plans running untrusted code) gets admin</td></tr>
+    <tr><td>OIDC</td><td>Not mentioned</td><td>"Use OIDC"</td><td>Provider + roles with exact <code>sub</code> and <code>aud</code>; credentials under an hour; nothing stored</td></tr>
+    <tr><td>Separation</td><td>One role</td><td>Read and write roles</td><td>Read-only plan role; apply roles per environment, trusted via protected environments with reviewers</td></tr>
+    <tr><td>Order and cleanup</td><td>Big bang</td><td>"Then delete the keys"</td><td>Add OIDC roles alongside, switch workflows, verify, then deactivate and delete the keys and user; check CloudTrail for past key use</td></tr>
+  </table>
+  <p>7 to 8: ready. 4 to 6: re-read sections 2 and 3. Under 4: redo the "break the trust" step and read the trust policy JSON again.</p>
+  <details class="answer"><summary>Model answer</summary>
+    <p>"Three problems. The keys never expire, so a leak, through a log, a compromised action, or a laptop, is valid until someone notices. Every job gets admin, including pull request plans, and a plan runs code from the pull request, so anyone who can open a PR can run arbitrary code with admin in your account. And there's no separation between environments.</p>
+    <p>I'd move to OIDC: an IAM OIDC provider for GitHub, and roles whose trust policies match the exact <code>sub</code> claim. A read-only plan role trusted for pull requests, plus an apply role per environment trusted only for jobs running in that GitHub environment, which only accepts main and, for prod, needs a reviewer. Credentials last under an hour and nothing is stored in GitHub.</p>
+    <p>Order: create the roles alongside the old keys, switch the workflows one at a time, confirm they work, then deactivate the access keys, wait a few days, and delete them and the user. I'd also look in CloudTrail for where the keys were used from, in case they already leaked. Then narrow AdministratorAccess on the apply roles to what the configuration needs."</p>
+  </details>
+
+  <h2>Done when</h2>
+  <ul class="checklist" data-unit="10">
+    <li>tflint and actionlint are clean locally.</li>
+    <li>Three CI roles exist with exact <code>sub</code> conditions; you read their trust policies.</li>
+    <li>gitleaks and the history checks came back empty before the repo went public.</li>
+    <li>Environments, branch protection and repository variables are set up.</li>
+    <li>A pull request showed checks and two plans with no account ID visible; merging deployed dev, and prod after approval, with the same version.</li>
+    <li>A job outside the prod environment was refused the prod role.</li>
+    <li>The teardown ran and nothing is left; ADR 5 merged through the pipeline.</li>
+    <li>You did the security review drill and scored yourself.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="quiz.html">← Quiz</a>
+    <a class="btn" href="../unit-11-slo-alerting/lesson.html">Unit 11: SLOs and alerting →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+</body>
+</html>

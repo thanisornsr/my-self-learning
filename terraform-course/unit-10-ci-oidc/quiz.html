@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 10 · Quiz</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Unit 10 · Quiz</h1>
+  <p class="subtitle">Answer each question and press <strong>Check answer</strong>. Aim for 80% or more.</p>
+  <div id="quiz"></div>
+  <div class="next">
+    <a class="btn ghost" href="lesson.html">← Lesson</a>
+    <a class="btn" href="project.html">Project →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>
+renderQuiz({
+  unit: 10,
+  questions: [
+    {
+      q: "What does a GitHub Actions job need before it can ask GitHub for an OIDC token?",
+      options: ["An AWS access key secret", "<code>permissions: id-token: write</code>", "A self-hosted runner", "<code>contents: write</code>"],
+      answer: [1],
+      explain: "Without it, configure-aws-credentials can't get a token to exchange.",
+    },
+    {
+      q: "Which trust policy condition lets any repository owned by <code>you</code> assume the role?",
+      options: [
+        "<code>StringEquals sub = repo:you/terraform-aws-slo-service:environment:prod</code>",
+        "<code>StringLike sub = repo:you/*</code>",
+        "<code>StringEquals aud = sts.amazonaws.com</code> alone",
+        "<code>StringEquals sub = repo:you/terraform-aws-slo-service:pull_request</code>",
+      ],
+      answer: [1, 2],
+      explain: "A wildcard matches every repo you own; with no sub condition at all, any GitHub repository that knows the role ARN can assume it. Use exact values.",
+    },
+    {
+      q: "A job declares <code>environment: prod</code> and runs on a push to main. What is its <code>sub</code> claim?",
+      options: [
+        "<code>repo:OWNER/REPO:ref:refs/heads/main</code>",
+        "<code>repo:OWNER/REPO:environment:prod</code>",
+        "<code>repo:OWNER/REPO:push</code>",
+        "<code>prod</code>",
+      ],
+      answer: [1],
+      explain: "When a job runs in an environment, the subject names the environment, not the branch. That's why the apply roles trust environment subjects.",
+    },
+    {
+      q: "Why does the plan role need permission to write and delete objects in the state bucket?",
+      options: [
+        "Plan writes the new state",
+        "Taking the state lock with <code>use_lockfile</code> creates and deletes a <code>.tflock</code> object",
+        "To upload the plan file",
+        "It doesn't",
+      ],
+      answer: [1],
+      explain: "Plan reads state but locks it while it runs. Scope the write to <code>*.tflock</code> keys only.",
+    },
+    {
+      q: "Why must the role used for pull request plans be read-only, even though plan never changes anything?",
+      options: [
+        "AWS charges for write roles",
+        "A plan runs code from the pull request (providers, data sources such as external), so whatever the role can do, the pull request can do",
+        "Terraform refuses to plan with write permissions",
+        "GitHub requires it",
+      ],
+      answer: [1],
+      explain: "Treat the plan job as running untrusted code with that role's credentials.",
+    },
+    {
+      q: "The PR plan showed 1 change. After merge, the apply made 3 changes. Which explanations fit?",
+      options: [
+        "Another pull request merged to main between the plan and the apply",
+        "Someone changed a resource in the console in between",
+        "Terraform randomly adds changes",
+        "The apply used a different state file",
+      ],
+      answer: [0, 1],
+      explain: "The plan/apply gap. Saving the plan as an artifact and applying that file closes it; this project accepts it.",
+    },
+    {
+      q: "What does <code>concurrency: { group: apply-dev, cancel-in-progress: false }</code> protect against?",
+      options: [
+        "Two applies or an apply and the teardown running at the same time, or an apply being cancelled half-way",
+        "Slow builds",
+        "Plans running on forks",
+        "State lock timeouts",
+      ],
+      answer: [0],
+      explain: "Jobs in the same group queue. Never cancel an apply mid-run: it can leave resources half-created.",
+    },
+    {
+      q: "Before making the repository public, why scan with <code>gitleaks git</code> rather than only the current files?",
+      options: [
+        "It's faster",
+        "A secret deleted in a later commit is still in the history, and public history can be read by anyone",
+        "gitleaks dir doesn't work on Terraform",
+        "GitHub requires it",
+      ],
+      answer: [1],
+      explain: "If something is found: revoke it if it's a credential, then rewrite history. A new commit doesn't remove it.",
+    },
+    {
+      q: "Your nightly teardown workflow in a public repo stopped running after two quiet months. Why?",
+      options: [
+        "The OIDC provider expired",
+        "GitHub disables scheduled workflows in public repositories after 60 days without repository activity",
+        "Cron syntax changed",
+        "The apply role was deleted",
+      ],
+      answer: [1],
+      explain: "Re-enable it in the Actions tab, and keep the budget alert as a backstop.",
+    },
+  ],
+}, document.getElementById("quiz"))
+</script>
+</body>
+</html>

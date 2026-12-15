@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 7 · Project: Ship it</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_definition_parameters.html" target="_blank">Task definition parameters ↗</a>
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ecs_task_definition" target="_blank">aws_ecs_task_definition ↗</a>
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lb_target_group" target="_blank">aws_lb_target_group ↗</a>
+  <a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/stopped-task-errors.html" target="_blank">Stopped task errors ↗</a>
+</header>
+<main>
+  <h1>Unit 7 · Project: Ship it</h1>
+  <p class="subtitle">Put the service on the internet. Then break a deploy on purpose and watch ECS roll it back, and make a deploy by changing one variable.</p>
+
+  <div class="objectives">
+    <strong>Deliverables:</strong> <code>app/</code> (the Go service), <code>envs/dev/service.tf</code>, new variables and outputs, a Makefile with <code>up</code>, <code>down</code>, <code>image</code>, <code>url</code>, ADR 0003.<br>
+    <strong>Compare with:</strong> <code>unit-07-deploy-service/solution/</code>.<br>
+    <strong>Time:</strong> about 4 hours, in two sittings. <strong>Cost:</strong> about 0.05 USD per hour while it's up (load balancer, one task, public IPs). Destroy at the end of each sitting.
+  </div>
+
+  <div class="callout warn">
+    <strong>Billing starts in this unit.</strong> Run <code>make down</code> at the end of every sitting, then the checks in <a href="../cost.html">Cost</a> section 4. Forgetting a load balancer for a month is about 20 USD on its own.
+  </div>
+
+  <h2>Lab</h2>
+  <div class="steps">
+    <div class="step">
+      <h3>Get the service</h3>
+      <p>The Go code isn't the point of this course, so copy it:</p>
+<pre><code>cp -r &lt;course&gt;/unit-07-deploy-service/solution/app ~/tf-labs/terraform-aws-slo-service/
+cd ~/tf-labs/terraform-aws-slo-service/app
+go test ./...
+FAIL_RATE=0.3 go run . &amp;
+for i in $(seq 20); do curl -s -o /dev/null -w '%{http_code} ' localhost:8080/; done; echo
+curl -s localhost:8080/metrics | head; kill %1</code></pre>
+      <p>Read <code>main.go</code> (about 150 lines): the routes, the fault injection, the JSON request log, and the SIGTERM handling. Read the <code>Dockerfile</code>: a build stage and a distroless runtime with no shell, running as non-root. Build it once: <code>docker build --platform linux/arm64 -t slo-service:local .</code></p>
+    </div>
+    <div class="step">
+      <h3>Variables and the log group</h3>
+      <p>Add to <code>variables.tf</code>: <code>image_tag</code> (string, no default), <code>desired_count</code> (1), <code>task_cpu</code> (256), <code>task_memory</code> (512), <code>fail_rate</code> (0, validated 0 to 1), <code>extra_latency_ms</code> (0, validated 0 or more). Look up which CPU and memory pairs Fargate accepts; 256 CPU units (a quarter vCPU) with 512 MiB is the smallest.</p>
+      <p>Start <code>service.tf</code> with the log group (7-day retention) and the cluster with Container Insights disabled.</p>
+    </div>
+    <div class="step">
+      <h3>IAM roles</h3>
+      <p>The trust policy as an <code>aws_iam_policy_document</code> with the <code>aws:SourceAccount</code> condition, an execution role with <code>AmazonECSTaskExecutionRolePolicy</code> attached, and a task role with nothing attached. Before moving on, open the managed policy in the IAM console and read what it allows. Note that the resource is <code>*</code>: Unit 12 narrows it.</p>
+    </div>
+    <div class="step">
+      <h3>Task definition, load balancer, service</h3>
+      <p>Write them from lesson sections 3, 5 and 6. Check each container definition key on the ECS parameters page, since Terraform won't. Add outputs <code>service_url</code> (<code>"http://${aws_lb.main.dns_name}"</code>), <code>ecs_cluster</code> and <code>ecs_service</code>.</p>
+      <p>Run <code>terraform validate</code> with a dummy tag: <code>terraform plan -var image_tag=dummy</code>. Count the resources to add.</p>
+    </div>
+    <div class="step">
+      <h3>Makefile, then up</h3>
+      <p>Write <code>registry</code>, <code>image</code>, <code>up</code>, <code>down</code> and <code>url</code> targets. The image tag is the short commit hash, exported as <code>TF_VAR_image_tag</code>. <code>image</code> logs in to ECR, builds for <code>linux/arm64</code> and pushes; skip the push if the tag already exists (tags are immutable, so a second push fails). Commit first, so the tag means something.</p>
+<pre><code>git add -A &amp;&amp; git commit -m "Service on ECS Fargate"
+make up            <span class="c"># registry, image, then the rest: 3 to 5 minutes</span>
+curl -s $(make -s url)/ ; echo</code></pre>
+      <p>While it runs, watch in the ECS console: the service's <em>Deployments</em> and <em>Events</em> tabs, then the target group's <em>Targets</em> tab in EC2 → Target groups, going from <em>initial</em> to <em>healthy</em>.</p>
+    </div>
+    <div class="step">
+      <h3>Read the logs</h3>
+<pre><code>aws logs tail /ecs/slo-service-dev --follow --format short</code></pre>
+      <p>In another terminal, send twenty requests. Each request is one JSON line; health checks aren't logged.</p>
+    </div>
+    <div class="step">
+      <h3>A deploy by variable</h3>
+<pre><code>terraform -chdir=envs/dev apply -var image_tag=$(git rev-parse --short=12 HEAD) -var extra_latency_ms=300</code></pre>
+      <p>Read the plan: a new task definition revision (replace, since revisions are immutable), and the service updated in place to point at it. During the apply, run <code>while true; do curl -s -o /dev/null -w '%{http_code} %{time_total}\n' $(make -s url)/; sleep 0.5; done</code> and watch latency change with no errors. Then set it back to 0.</p>
+    </div>
+    <div class="step">
+      <h3>Break a deploy</h3>
+      <p>Deploy a tag that doesn't exist:</p>
+<pre><code>terraform -chdir=envs/dev apply -var image_tag=doesnotexist</code></pre>
+      <p>Keep curling: the old task keeps serving. In the console, look at the stopped tasks' "Stopped reason". After a few failed attempts the circuit breaker rolls back, and because of <code>wait_for_steady_state</code> the apply fails. Note the error. Then <code>make up</code> to put state and reality back in line with the real tag.</p>
+    </div>
+    <div class="step">
+      <h3>ADR 0003, down, cost check</h3>
+      <p>Write ADR 3: why HTTP only, and what HTTPS would need. Then:</p>
+<pre><code>make down
+aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerName'   <span class="c"># []</span>
+aws ecs list-clusters                                                          <span class="c"># no slo-service-dev</span>
+git add -A &amp;&amp; git commit -m "Makefile up/down, ADR 3"</code></pre>
+      <p><code>make down</code> also deletes the registry and its images (<code>force_delete</code>). That's fine; <code>make up</code> rebuilds the image. Unit 9 moves the registry out so images survive.</p>
+    </div>
+  </div>
+
+  <h2>Interview drill</h2>
+  <div class="callout drill">
+    <strong>Troubleshooting, 10 minutes</strong>
+    "We deployed a new version of a Fargate service with Terraform. The apply has been running for 15 minutes, the old version still serves traffic, and the ECS console shows tasks starting and stopping. Walk me through how you'd find the cause." Then: "It's an AccessDenied on <code>logs:CreateLogStream</code>. Fix it."
+  </div>
+  <table class="rubric">
+    <tr><th>Score yourself</th><th>0</th><th>1</th><th>2</th></tr>
+    <tr><td>Reading the situation</td><td>"Restart it"</td><td>"The new tasks fail"</td><td>New tasks fail, the old ones still serve (rolling deploy, so users are fine), circuit breaker will roll back; apply is waiting for steady state</td></tr>
+    <tr><td>Where to look</td><td>Random guessing</td><td>Logs</td><td>Stopped task reason first (pull, permission, exit code, health check), then service events, then container logs, then target health</td></tr>
+    <tr><td>The fix</td><td>Give the task role admin</td><td>Add the permission somewhere</td><td>Execution role (ECS writes logs, not the app); add <code>logs:CreateLogStream</code>/<code>PutLogEvents</code> on that log group in Terraform; re-apply</td></tr>
+    <tr><td>Follow-through</td><td>None</td><td>"Check it works"</td><td>Why did it break now (a policy change, a renamed log group)? Add something that would catch it before prod</td></tr>
+  </table>
+  <p>7 to 8: ready. 4 to 6: re-read sections 2 and 6. Under 4: redo the "break a deploy" step.</p>
+  <details class="answer"><summary>Model answer</summary>
+    <p>"Users are probably fine: it's a rolling deploy, the old tasks keep serving until new ones are healthy. Terraform is waiting because of <code>wait_for_steady_state</code>, and the circuit breaker will roll back after a few failures. So it's urgent, not an outage.</p>
+    <p>I'd start with the stopped tasks in the ECS console or <code>aws ecs describe-tasks</code>: the stopped reason tells you which stage failed. Image pull errors, permission errors, an essential container exiting with a code, or 'failed ELB health checks'. Then the service events, then the container logs if it got that far, then the target group's health reasons.</p>
+    <p><code>logs:CreateLogStream</code> denied means ECS couldn't set up logging for the container, which happens with the execution role, not the task role: the application never writes to CloudWatch itself, the awslogs driver does. So I'd check the execution role's policy: was the managed policy detached, or was a custom policy scoped to the wrong log group name? Fix it in Terraform, plan, apply; the service then reaches steady state.</p>
+    <p>Then ask why it broke now. If someone renamed the log group in a refactor but the policy still names the old one, a <code>terraform test</code> on the module asserting the policy refers to the log group's ARN would catch it, and so would deploying to dev first, which is what the pipeline does in Unit 10."</p>
+  </details>
+
+  <h2>Done when</h2>
+  <ul class="checklist" data-unit="7">
+    <li>The app tests pass and you've read <code>main.go</code> and the Dockerfile.</li>
+    <li><code>make up</code> deployed the service and <code>curl</code> on the URL returned JSON with your commit as the version.</li>
+    <li>You tailed the logs and saw one JSON line per request.</li>
+    <li>A variable change deployed a new revision with no failed requests.</li>
+    <li>A bad tag was rolled back by the circuit breaker and the apply failed.</li>
+    <li><code>make down</code> left no load balancer or cluster; ADR 3 is committed.</li>
+    <li>You did the troubleshooting drill and scored yourself.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="quiz.html">← Quiz</a>
+    <a class="btn" href="../unit-08-modules/lesson.html">Unit 8: Modules →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+</body>
+</html>

@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 9 · Environments</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://developer.hashicorp.com/terraform/language/state/workspaces" target="_blank">Workspaces ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/cli/workspaces" target="_blank">When to use workspaces ↗</a>
+  <a href="https://docs.aws.amazon.com/whitepapers/latest/organizing-your-aws-environment/organizing-your-aws-environment.html" target="_blank">Organizing AWS environments ↗</a>
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/ecr_repository" target="_blank">data aws_ecr_repository ↗</a>
+</header>
+<main>
+  <h1>Unit 9 · Environments</h1>
+  <p class="subtitle">A second environment shows whether infrastructure code was designed for reuse. This unit adds prod next to dev, with separate state, the same modules, deliberate differences, and one image that's built once and promoted from dev to prod.</p>
+
+  <div class="objectives">
+    <strong>By the end of this unit you can:</strong>
+    <ul>
+      <li>Compare CLI workspaces with one directory per environment, and defend a choice.</li>
+      <li>Keep environment roots thin: modules hold the logic, roots hold the differences.</li>
+      <li>Explain "build once, promote" and why a shared registry outlives every environment.</li>
+      <li>Share data between root modules with data source lookups instead of reading another state.</li>
+      <li>Explain why real organisations put environments in separate AWS accounts.</li>
+    </ul>
+  </div>
+
+  <h2>1. Two ways to have environments</h2>
+  <p><strong>CLI workspaces.</strong> One folder, several states. <code>terraform workspace new prod</code> creates a second state (with the S3 backend, under <code>env:/prod/</code> in the bucket); <code>terraform workspace select prod</code> switches; the code reads <code>terraform.workspace</code> to vary:</p>
+<pre><code>desired_count = terraform.workspace == <span class="s">"prod"</span> ? 2 : 1</code></pre>
+  <p><strong>One directory per environment.</strong> <code>envs/dev/</code> and <code>envs/prod/</code> are separate root modules with separate backend keys, each calling the same modules with its own values.</p>
+  <table>
+    <tr><th></th><th>Workspaces</th><th>Directories</th></tr>
+    <tr><td>Which env am I in?</td><td>Hidden state: <code>terraform workspace show</code>. Forgetting to switch applies to the wrong one.</td><td>In the path of every command.</td></tr>
+    <tr><td>Differences</td><td>Conditionals on <code>terraform.workspace</code> spread through the code, or a map keyed by workspace name.</td><td>Literal values in each folder; a folder can have extra resources.</td></tr>
+    <tr><td>Credentials</td><td>Same backend, same folder: hard to give prod a different role.</td><td>Each folder can use a different role and backend bucket, even a different account.</td></tr>
+    <tr><td>Duplication</td><td>None.</td><td>The wiring (module calls, providers, backend) is repeated per folder.</td></tr>
+  </table>
+  <p>HashiCorp's own docs say CLI workspaces aren't suitable for isolating environments that need separate credentials and access controls. They fit short-lived copies of the same thing, for example one per feature branch. This course uses directories (ADR 4).</p>
+  <p>Don't confuse CLI workspaces with <strong>HCP Terraform workspaces</strong>: in HashiCorp's hosted service, a "workspace" is a whole unit of state, variables, permissions and run history, closer to one of our directories. And you'll meet <strong>Terragrunt</strong>, a wrapper that generates the repeated backend and provider wiring for many directories; useful at scale, unnecessary for two.</p>
+
+  <h2>2. Thin roots</h2>
+<pre><code><span class="c"># envs/prod/main.tf (the whole file, nearly)</span>
+<span class="k">locals</span> {
+  environment = <span class="s">"prod"</span>
+  name        = <span class="s">"slo-service-${local.environment}"</span>
+}
+
+<span class="k">module</span> <span class="s">"network"</span> {
+  source   = <span class="s">"../../modules/network"</span>
+  name     = local.name
+  vpc_cidr = <span class="s">"10.21.0.0/16"</span>      <span class="c"># dev: 10.20.0.0/16; no overlap, in case they're ever peered</span>
+  az_count = 2
+}
+
+<span class="k">module</span> <span class="s">"service"</span> {
+  source        = <span class="s">"../../modules/service"</span>
+  ...
+  desired_count = 2                <span class="c"># dev: 1. One per zone in prod</span>
+}</code></pre>
+  <p>The differences between environments are literals in each folder's <code>main.tf</code>, where a reviewer sees them. Only values that change from one apply to the next are variables: the image tag and the game-day fault settings. A <code>diff envs/dev/main.tf envs/prod/main.tf</code> shows every difference in a few lines, which is the property you want: <em>environments differ on purpose, and you can see exactly how</em>.</p>
+  <p>The alternative, one shared root with a <code>dev.tfvars</code> and <code>prod.tfvars</code>, is common too. It has the workspace problem in a milder form: the environment depends on which file you pass, and nothing stops <code>-var-file=dev.tfvars</code> with prod's backend.</p>
+
+  <h2>3. Build once, promote</h2>
+  <p>In Unit 7 each environment had its own registry, so prod would have needed its own image build. Two builds of the same commit aren't guaranteed to be identical (base image updates, dependency resolution). What you tested in dev should be byte-for-byte what runs in prod.</p>
+  <ul>
+    <li>The registry moves to <code>bootstrap/</code>: one repository, <code>slo-service</code>, applied once, outliving every <code>make down</code>.</li>
+    <li>The image is built once per commit and tagged with the commit hash. Tags are immutable, so that tag means one image digest forever.</li>
+    <li>Dev deploys the tag. Prod deploys the <em>same</em> tag later, after dev looks healthy. Unit 10 automates that order and adds an approval for prod.</li>
+  </ul>
+  <p>Moving the registry out of dev's state means dev's old per-environment registry is deleted on the next apply, because its resource blocks are gone. That's fine here: it held only images that get rebuilt. If it held something valuable, you'd write a <code>removed</code> block with <code>destroy = false</code> in dev, and an <code>import</code> block in bootstrap: the cross-state move from Unit 8's drill.</p>
+
+  <h2>4. Reading across roots</h2>
+  <p>Prod needs the registry URL that bootstrap created. Two ways:</p>
+  <ul>
+    <li><code>data "terraform_remote_state"</code> reads bootstrap's outputs from its state file. It needs read access to that whole state, including anything sensitive in it, and couples prod to bootstrap's backend layout.</li>
+    <li>A provider data source looks the thing up in AWS by name: <code>data "aws_ecr_repository" "app" { name = "slo-service" }</code>. It needs only <code>ecr:DescribeRepositories</code> and works no matter how the registry was created.</li>
+  </ul>
+  <p>Prefer lookups. The name becomes a small contract between roots: keep it stable, and document it.</p>
+
+  <h2>5. Accounts: the next level of isolation</h2>
+  <p>In this course, dev and prod share one AWS account, separated by state, names and (in Unit 10) IAM roles. That's enough for a portfolio project. In real organisations each environment usually gets its own <strong>AWS account</strong>, grouped with <strong>AWS Organizations</strong> (a service that manages many accounts under one bill and applies guardrail policies, called SCPs, across them). An account is the strongest boundary AWS has: a mistake, leaked credential or runaway cost in dev can't reach prod's resources. With directories per environment, moving to accounts is a change to each folder's provider and backend settings, not a redesign. Mention this whenever you present the project.</p>
+
+  <h2>6. Prod costs</h2>
+  <p>Prod runs two tasks behind its own load balancer: roughly 0.07 USD per hour, versus 0.05 for dev (<a href="../cost.html">Cost</a>). Bring prod up for a lab, then take it down. Unit 10's nightly teardown makes forgetting less expensive.</p>
+
+  <div class="callout team">
+    <strong>What they mean when they say…</strong>
+    <dl>
+      <dt>Promote the build.</dt>
+      <dd>Deploy the exact artifact that passed in the lower environment to the next one. No rebuild.</dd>
+      <dt>Env parity.</dt>
+      <dd>Environments have the same shape; they differ in size and on purpose. Differences you can't list are drift.</dd>
+      <dt>Which workspace are you in?</dt>
+      <dd>The question you never want to have to ask before an apply.</dd>
+      <dt>Account per environment.</dt>
+      <dd>Separate AWS accounts for isolation of access, blast radius, quotas and billing.</dd>
+      <dt>Don't use remote_state for that.</dt>
+      <dd>Look it up with a data source by name or tag, so the consumer needs no access to the producer's state.</dd>
+    </dl>
+  </div>
+
+  <h2>Summary</h2>
+  <ul>
+    <li>Directories per environment: visible in the path, separate credentials possible, differences explicit. Workspaces: for short-lived identical copies.</li>
+    <li>Thin roots: logic in modules, differences as literals you can <code>diff</code>.</li>
+    <li>One shared registry in bootstrap; build once per commit; promote the same tag from dev to prod.</li>
+    <li>Read across roots with data source lookups, not remote state.</li>
+    <li>Separate AWS accounts are the real-world next step; the layout already allows it.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="../unit-08-modules/project.html">← Unit 8</a>
+    <a class="btn" href="quiz.html">Quiz →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>trackLesson(9)</script>
+</body>
+</html>

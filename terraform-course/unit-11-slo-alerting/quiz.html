@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 11 · Quiz</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Unit 11 · Quiz</h1>
+  <p class="subtitle">Answer each question and press <strong>Check answer</strong>. Aim for 80% or more.</p>
+  <div id="quiz"></div>
+  <div class="next">
+    <a class="btn ghost" href="lesson.html">← Lesson</a>
+    <a class="btn" href="project.html">Project →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>
+renderQuiz({
+  unit: 11,
+  questions: [
+    {
+      q: "With a 99.5% availability SLO over 30 days and 2,000,000 requests in that period, how many requests may fail?",
+      options: ["1,000", "10,000", "100,000", "500"],
+      answer: [1],
+      explain: "Error budget = 0.5% of requests = 10,000.",
+    },
+    {
+      q: "Why does the SLI count <code>HTTPCode_ELB_5XX_Count</code> as well as the target's 5xx?",
+      options: [
+        "To double-count errors and be conservative",
+        "When no task is healthy, the load balancer answers 503 itself; the service never sees those requests",
+        "ELB 5xx are client errors",
+        "CloudWatch requires both",
+      ],
+      answer: [1],
+      explain: "Measuring only inside the service misses exactly the worst outages.",
+    },
+    {
+      q: "What is the error-ratio threshold for a burn rate of 6 with a 99.5% SLO?",
+      options: ["0.6%", "3%", "6%", "0.5%"],
+      answer: [1],
+      explain: "6 × (1 − 0.995) = 6 × 0.5% = 3%.",
+    },
+    {
+      q: "What does the short window (5 minutes) add to the fast-burn alert's long window (1 hour)?",
+      options: [
+        "It makes the alert fire faster on small spikes",
+        "It makes the alert clear soon after the problem is fixed, since the 1-hour average stays high for up to an hour",
+        "It reduces CloudWatch cost",
+        "Nothing; it's for the dashboard",
+      ],
+      answer: [1],
+      explain: "Long window: is it significant? Short window: is it still happening?",
+    },
+    {
+      q: "A window has 4 requests and 2 failed. Why does the alarm expression return 0 for it?",
+      options: [
+        "FILL replaces errors with 0",
+        "<code>IF(req &gt;= 20, ..., 0)</code>: below 20 requests the ratio is treated as 0, so a couple of failures on almost no traffic don't page anyone",
+        "CloudWatch ignores small numbers",
+        "4xx are excluded",
+      ],
+      answer: [1],
+      explain: "Low-traffic guard. The no-healthy-tasks alarm covers a full outage with no traffic.",
+    },
+    {
+      q: "Which <code>treat_missing_data</code> setting fits which alarm?",
+      options: [
+        "Error ratio: notBreaching (no requests, no errors)",
+        "Healthy host count: breaching (no data likely means no healthy targets or no load balancer)",
+        "Error ratio: breaching",
+        "Healthy host count: ignore",
+      ],
+      answer: [0, 1],
+      explain: "Missing data means different things for different metrics. Choose per alarm.",
+    },
+    {
+      q: "Why are the four error-ratio alarms given no actions, and only the two composite alarms notify?",
+      options: [
+        "Metric alarms can't have actions",
+        "An alert should fire only when both its windows agree; the single-window alarms are building blocks",
+        "To save SNS costs",
+        "Composite alarms are faster",
+      ],
+      answer: [1],
+      explain: "Otherwise every short-window spike would send an email.",
+    },
+    {
+      q: "The SNS email subscription shows \"PendingConfirmation\" after apply. What's needed?",
+      options: [
+        "Run apply again",
+        "Click the confirmation link in the email AWS sent; Terraform can't confirm email subscriptions",
+        "Add a policy to the topic",
+        "Use SMS",
+      ],
+      answer: [1],
+      explain: "Until then, alarms fire but no email arrives. Recreating the subscription sends a new confirmation.",
+    },
+    {
+      q: "You start a game day with <code>FAIL_RATE=0.2</code> and steady traffic. Roughly how long until the 1-hour fast-burn window crosses 7.2%?",
+      options: ["Under a minute", "About 5 minutes", "About 22 minutes", "Exactly 1 hour"],
+      answer: [2],
+      explain: "The 1-hour average reaches 7.2% when 0.2 × f &gt; 0.072, i.e. after 36% of the hour, about 22 minutes. Plus the deploy time. Measure and compare.",
+    },
+  ],
+}, document.getElementById("quiz"))
+</script>
+</body>
+</html>

@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 4 · The language</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://developer.hashicorp.com/terraform/language/values/variables" target="_blank">Input variables ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/language/expressions" target="_blank">Expressions ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/language/functions" target="_blank">Functions ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/language/meta-arguments/for_each" target="_blank">for_each ↗</a>
+</header>
+<main>
+  <h1>Unit 4 · The language</h1>
+  <p class="subtitle">HCL is not a general-purpose language, and that's deliberate: no loops with side effects, no I/O, no mutation. Within those limits it has types, functions, comprehensions and validation. This unit covers what you'll use every day, and the choice between <code>count</code> and <code>for_each</code>, which is the most common cause of accidental re-creation.</p>
+
+  <div class="objectives">
+    <strong>By the end of this unit you can:</strong>
+    <ul>
+      <li>Declare variables with types, defaults and validation, and say which value wins when several are set.</li>
+      <li>Use locals, outputs and data sources, and explain how a data source differs from a resource.</li>
+      <li>Write expressions: templates, conditionals, <code>for</code> expressions, splats and common functions.</li>
+      <li>Choose between <code>count</code> and <code>for_each</code>, and explain what goes wrong with <code>count</code> when a list changes.</li>
+      <li>Use <code>terraform console</code> to try expressions, and say what <code>sensitive</code> does and doesn't protect.</li>
+    </ul>
+  </div>
+
+  <h2>1. Input variables</h2>
+<pre><code><span class="k">variable</span> <span class="s">"environment"</span> {
+  description = <span class="s">"Environment name: dev or prod."</span>
+  type        = <span class="t">string</span>
+  default     = <span class="s">"dev"</span>
+
+  validation {
+    condition     = <span class="f">contains</span>([<span class="s">"dev"</span>, <span class="s">"prod"</span>], var.environment)
+    error_message = <span class="s">"environment must be \"dev\" or \"prod\"."</span>
+  }
+}</code></pre>
+  <p>A variable is an input to a module, read as <code>var.environment</code>. Always give a <code>type</code> and a <code>description</code>; tflint enforces the first from Unit 10. A variable with no <code>default</code> is required: plan stops and asks for it (or fails in CI).</p>
+  <p><strong>Types.</strong> Primitive: <code>string</code>, <code>number</code>, <code>bool</code>. Collections of one element type: <code>list(string)</code> (ordered), <code>set(string)</code> (unordered, unique), <code>map(number)</code> (string keys). Structural: <code>object({ cpu = number, memory = number })</code> with fixed attribute names, and <code>tuple([string, number])</code>. Terraform converts between compatible types where it can, which is convenient and occasionally confusing: a list literal passed to a <code>set</code> variable loses its order and duplicates.</p>
+  <p><strong>Validation</strong> blocks run at plan time, before any API call, and turn a bad value into a clear message instead of an AWS error ten minutes into an apply. Since Terraform 1.9 a condition can refer to other variables too. Validation is one kind of <strong>custom condition</strong>; resources and outputs can also have <code>precondition</code> and <code>postcondition</code> blocks inside <code>lifecycle</code>, checked before and after a resource is planned or applied.</p>
+  <p><strong>Where values come from</strong>, lowest priority first; later ones win:</p>
+  <ol>
+    <li>The <code>default</code> in the declaration.</li>
+    <li>Environment variables named <code>TF_VAR_&lt;name&gt;</code>. CI uses these.</li>
+    <li><code>terraform.tfvars</code>, then <code>terraform.tfvars.json</code>, loaded automatically.</li>
+    <li><code>*.auto.tfvars</code> files, in alphabetical order.</li>
+    <li><code>-var</code> and <code>-var-file</code> on the command line, in the order given.</li>
+  </ol>
+  <p>Real <code>.tfvars</code> files can hold personal or secret values, so the repo ignores them and commits <code>.example</code> copies (Unit 1). In Unit 9 you'll see that a folder-per-environment layout needs few tfvars at all.</p>
+
+  <h2>2. Locals, outputs and data sources</h2>
+<pre><code><span class="k">locals</span> {
+  name = <span class="s">"${var.project}-${var.environment}"</span>          <span class="c"># "slo-service-dev"</span>
+}
+
+<span class="k">data</span> <span class="s">"aws_caller_identity"</span> <span class="s">"current"</span> {}               <span class="c"># who am I: account ID, ARN</span>
+<span class="k">data</span> <span class="s">"aws_availability_zones"</span> <span class="s">"available"</span> { state = <span class="s">"available"</span> }
+
+<span class="k">output</span> <span class="s">"ecr_repository_url"</span> {
+  description = <span class="s">"Push the service image here."</span>
+  value       = aws_ecr_repository.app.repository_url
+}</code></pre>
+  <ul>
+    <li><strong>Locals</strong> name an expression so you write it once: <code>local.name</code>. Use them for derived values (names, tag maps, computed CIDR blocks), not as a second way to take input.</li>
+    <li><strong>Outputs</strong> are a module's return values. From a root module they're printed after apply and readable with <code>terraform output -raw name</code>, which scripts and Makefiles use. From a child module (Unit 8) they're how the caller reads results.</li>
+    <li><strong>Data sources</strong> (<code>data</code> blocks) <em>read</em> something that already exists and expose its attributes: <code>data.aws_caller_identity.current.account_id</code>. They never create, change or delete anything, and they're read again on every plan. Use them to look things up instead of hard-coding IDs, especially the account ID, which then never appears in the repo.</li>
+  </ul>
+  <p>The difference matters: if you write a <code>resource</code> for something that already exists, Terraform tries to create a second one (or fails because the name is taken). If you write a <code>data</code> source, it reads the existing one and leaves it alone.</p>
+
+  <h2>3. Expressions</h2>
+  <table>
+    <tr><th>Form</th><th>Example</th></tr>
+    <tr><td>String template</td><td><code>"${local.name}-alb"</code></td></tr>
+    <tr><td>Conditional</td><td><code>var.environment == "prod" ? 2 : 1</code></td></tr>
+    <tr><td><code>for</code> expression, list</td><td><code>[for az in local.azs : upper(az)]</code></td></tr>
+    <tr><td><code>for</code> expression, map, with filter</td><td><code>{ for k, s in aws_subnet.public : k =&gt; s.id if s.map_public_ip_on_launch }</code></td></tr>
+    <tr><td>Splat</td><td><code>values(aws_subnet.public)[*].id</code>: the <code>id</code> of every element</td></tr>
+    <tr><td>Index and attribute</td><td><code>local.azs[0]</code>, <code>aws_lb.main.dns_name</code></td></tr>
+  </table>
+  <p>Functions you'll use in this course: <code>jsonencode</code>, <code>merge</code> (combine maps), <code>slice</code>, <code>length</code>, <code>contains</code>, <code>keys</code>/<code>values</code>, <code>toset</code>, <code>format</code>, <code>cidrsubnet</code>, <code>can</code> and <code>try</code> (turn an error into a bool or a fallback, mostly for validation). There are no user-defined functions; providers can ship their own, and you'll rarely need them.</p>
+  <p><strong><code>cidrsubnet(prefix, newbits, num)</code></strong> carves subnets out of a range, and Unit 6 depends on it. <code>cidrsubnet("10.20.0.0/16", 8, 1)</code> adds 8 bits to the /16 prefix, giving /24 blocks, and returns the one numbered 1: <code>"10.20.1.0/24"</code>. With your networking background this is just prefix arithmetic, done by a function so nobody types subnet ranges by hand.</p>
+  <p><strong><code>terraform console</code></strong> opens a prompt where you can evaluate any expression against the current configuration and state. Use it to try a <code>for</code> expression before putting it in a file.</p>
+
+  <h2>4. count and for_each</h2>
+  <p>Two meta-arguments make one block create several objects.</p>
+<pre><code><span class="k">resource</span> <span class="s">"aws_subnet"</span> <span class="s">"by_count"</span> {
+  count      = 2
+  cidr_block = <span class="f">cidrsubnet</span>(var.vpc_cidr, 8, count.index)        <span class="c"># addresses: by_count[0], by_count[1]</span>
+  ...
+}
+
+<span class="k">resource</span> <span class="s">"aws_subnet"</span> <span class="s">"by_key"</span> {
+  for_each   = { <span class="s">"ap-southeast-1a"</span> = <span class="s">"10.20.0.0/24"</span>, <span class="s">"ap-southeast-1b"</span> = <span class="s">"10.20.1.0/24"</span> }
+  availability_zone = each.key                                <span class="c"># addresses: by_key["ap-southeast-1a"], ...</span>
+  cidr_block        = each.value
+  ...
+}</code></pre>
+  <p>The difference is the address. <code>count</code> numbers instances by position; <code>for_each</code> keys them by a map key or set element. Now remove the first item from a list of three used with <code>count</code>: the old item 1 becomes item 0 and the old item 2 becomes item 1. Terraform sees two objects whose arguments changed and one that disappeared from the end, and plans to change or replace items that had nothing to do with your edit. With <code>for_each</code>, removing one key removes exactly that one object.</p>
+  <p>Rules of thumb:</p>
+  <ul>
+    <li><code>for_each</code> for any collection of distinct things (subnets by zone, alarms by name).</li>
+    <li><code>count</code> for "zero or one" (<code>count = var.alert_email == null ? 0 : 1</code>, used in Unit 11) and for truly identical copies.</li>
+    <li><code>for_each</code> keys must be known at plan time. A key built from something "known after apply", such as a resource ID, fails with an error telling you so. Build keys from your own inputs (zone names, fixed labels), never from IDs.</li>
+  </ul>
+  <p>A <strong>dynamic block</strong> generates repeated nested blocks the same way: <code>dynamic "statement" { for_each = ...; content { ... } }</code>. Unit 12 uses one to add a policy statement only for dev. Use them sparingly; a plain block is easier to read.</p>
+
+  <h2>5. More than one provider configuration</h2>
+  <p>A provider block configures one region. Some resources must live elsewhere, for example a certificate for CloudFront must be in <code>us-east-1</code>. A second configuration of the same provider gets an <code>alias</code>, and resources choose it with <code>provider</code>:</p>
+<pre><code><span class="k">provider</span> <span class="s">"aws"</span> {
+  alias  = <span class="s">"us_east_1"</span>
+  region = <span class="s">"us-east-1"</span>
+}
+
+<span class="k">resource</span> <span class="s">"aws_acm_certificate"</span> <span class="s">"cdn"</span> {
+  provider = aws.us_east_1
+  ...
+}</code></pre>
+  <p>Since version 6.0 the AWS provider also accepts a <code>region</code> argument on most resources, which does the same job for one resource without an alias. Aliases are still the general mechanism (other providers, other accounts through <code>assume_role</code>). This project needs neither, but you'll meet both at work and aliases in the exam. Separately, a configuration can use providers for different platforms side by side: Unit 12 adds the <code>random</code> provider next to <code>aws</code>.</p>
+
+  <h2>6. Sensitive values</h2>
+  <p>Marking a variable or output <code>sensitive = true</code> makes Terraform print <code>(sensitive value)</code> instead of the value in plans and output. That keeps it out of CI logs. It does <strong>not</strong> encrypt it or keep it out of state: the value is stored in the state file in plain text like everything else. Unit 5 covers why that makes state sensitive, and Unit 12 covers <em>ephemeral</em> values and <em>write-only</em> arguments, which keep a secret out of state. For secrets at scale, teams keep them in a secrets manager (HashiCorp Vault, AWS Secrets Manager, Parameter Store) and pass only references to Terraform where possible.</p>
+  <p>In the lab, the account ID output is marked sensitive. Not because it's a secret, but because CI logs of a public repo are public.</p>
+
+  <div class="callout team">
+    <strong>What they mean when they say…</strong>
+    <dl>
+      <dt>Don't hard-code it, use a data source.</dt>
+      <dd>Look up account IDs, zones and existing resources at plan time instead of pasting IDs into code.</dd>
+      <dt>Use for_each, not count.</dt>
+      <dd>Key instances by name, so removing one item doesn't shift and recreate the rest.</dd>
+      <dt>Validate inputs.</dt>
+      <dd>A validation block on each variable, so a bad value fails at plan with a clear message.</dd>
+      <dt>It's marked sensitive, it's fine.</dt>
+      <dd>Push back: sensitive hides it from output, not from state. Ask where the state lives and who can read it.</dd>
+      <dt>Check it in console.</dt>
+      <dd>Try the expression in <code>terraform console</code> before writing it into a resource.</dd>
+    </dl>
+  </div>
+
+  <h2>Summary</h2>
+  <ul>
+    <li>Variables are typed inputs with descriptions and validation. Later sources win: default, <code>TF_VAR_</code>, <code>terraform.tfvars</code>, <code>*.auto.tfvars</code>, then <code>-var</code>/<code>-var-file</code>.</li>
+    <li>Locals name derived values, outputs return values, data sources read existing things without managing them.</li>
+    <li><code>for</code> expressions, splats and functions like <code>cidrsubnet</code> replace hand-written lists.</li>
+    <li><code>for_each</code> keys instances by name; <code>count</code> by position, which shifts. Keys must be known at plan time.</li>
+    <li><code>sensitive</code> hides values in output only; state still holds them.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="../unit-03-core-loop/project.html">← Unit 3</a>
+    <a class="btn" href="quiz.html">Quiz →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>trackLesson(4)</script>
+</body>
+</html>

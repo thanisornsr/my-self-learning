@@ -1,0 +1,65 @@
+# Destroys dev and prod every night, and on demand from the Actions tab.
+# The load balancer and tasks are billed by the hour; this keeps a forgotten
+# environment from running all month. The state bucket, the budget and the
+# image registry (bootstrap/) are not touched.
+#
+# The jobs run in the dev-teardown and prod-teardown GitHub environments: no
+# reviewer needed, main branch only. The apply roles trust them (bootstrap/github-oidc.tf).
+name: teardown
+
+on:
+  schedule:
+    - cron: "0 17 * * *" # 17:00 UTC; pick a time when nobody is working
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: ap-southeast-1
+  TF_VERSION: 1.17.3
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+jobs:
+  destroy:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - env: dev
+            role_var: AWS_ROLE_APPLY_DEV
+          - env: prod
+            role_var: AWS_ROLE_APPLY_PROD
+    environment: ${{ matrix.env }}-teardown
+    permissions:
+      contents: read
+      id-token: write
+    # Share the deploy job's group, so a teardown never runs during an apply.
+    concurrency:
+      group: apply-${{ matrix.env }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars[matrix.role_var] }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true # public repo: keep the account ID out of logs
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      # image_tag is a required variable, but destroy doesn't use its value.
+      - name: terraform destroy
+        working-directory: envs/${{ matrix.env }}
+        env:
+          TF_VAR_image_tag: teardown
+        run: |
+          sed "s/slo-service-tfstate-REPLACE_ME/${{ vars.TF_STATE_BUCKET }}/" backend.hcl.example > backend.hcl
+          terraform init -backend-config=backend.hcl
+          terraform destroy -auto-approve -lock-timeout=5m

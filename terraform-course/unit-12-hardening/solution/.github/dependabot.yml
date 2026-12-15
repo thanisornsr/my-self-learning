@@ -1,0 +1,27 @@
+# Weekly pull requests that bump pinned versions: action SHAs, Go, and the
+# Terraform provider versions in each root's lock file. Each one runs the
+# full pull request pipeline, including a plan, before you merge it.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: gomod
+    directory: /app
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker
+    directory: /app
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: terraform
+    directories:
+      - /bootstrap
+      - /envs/dev
+      - /envs/prod
+    schedule:
+      interval: weekly

@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 7 · Quiz</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Unit 7 · Quiz</h1>
+  <p class="subtitle">Answer each question and press <strong>Check answer</strong>. Aim for 80% or more.</p>
+  <div id="quiz"></div>
+  <div class="next">
+    <a class="btn ghost" href="lesson.html">← Lesson</a>
+    <a class="btn" href="project.html">Project →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>
+renderQuiz({
+  unit: 7,
+  questions: [
+    {
+      q: "Which ECS object keeps a number of copies running and replaces failed ones?",
+      options: ["Task definition", "Task", "Service", "Cluster"],
+      answer: [2],
+      explain: "The task definition is the spec, a task is one running copy, the service maintains the count and does deploys.",
+    },
+    {
+      q: "A new task stops with <code>CannotPullContainerError ... AccessDenied</code>. Which role is missing a permission?",
+      options: ["The task role", "The execution role", "The CI role", "The ALB's role"],
+      answer: [1],
+      explain: "ECS pulls the image with the execution role, before your code runs. The task role is only for the code inside.",
+    },
+    {
+      q: "What does a role's trust policy (<code>assume_role_policy</code>) control?",
+      options: [
+        "What the role can do",
+        "Who can assume the role",
+        "Which regions the role works in",
+        "How long the role exists",
+      ],
+      answer: [1],
+      explain: "Permissions come from the policies attached to the role. Both must allow an action for it to work.",
+    },
+    {
+      q: "Every new task is marked unhealthy by the target group and stopped. Which are plausible causes?",
+      options: [
+        "The health check path or port doesn't match what the app serves",
+        "The task security group doesn't allow the container port from the ALB's security group",
+        "The deregistration delay is 30 seconds",
+        "The app takes longer to start than the grace period plus the unhealthy threshold",
+      ],
+      answer: [0, 1, 3],
+      explain: "Deregistration delay only affects tasks being removed. The others all make health checks fail.",
+    },
+    {
+      q: "What does <code>wait_for_steady_state = true</code> on <code>aws_ecs_service</code> change?",
+      options: [
+        "ECS deploys more slowly",
+        "terraform apply waits for the deployment to finish, and fails if it doesn't reach a steady state (e.g. it rolled back)",
+        "Nothing in ECS; it only affects the target group",
+        "It disables the circuit breaker",
+      ],
+      answer: [1],
+      explain: "It's a provider argument. Without it, apply reports success as soon as ECS accepts the new task definition.",
+    },
+    {
+      q: "Why does the service have <code>depends_on = [aws_lb_listener.http]</code>?",
+      options: [
+        "The service references the listener's ARN",
+        "ECS needs the target group to be attached to a load balancer (through the listener), but the service never references the listener",
+        "Listeners must always be created last",
+        "To make destroy faster",
+      ],
+      answer: [1],
+      explain: "A real dependency with no reference, which is what depends_on is for.",
+    },
+    {
+      q: "You push an image built on an Intel laptop without <code>--platform</code> and deploy it to an ARM64 task. What happens?",
+      options: [
+        "It runs slower under emulation",
+        "The container fails to start with an exec format error, and the circuit breaker rolls back",
+        "ECS rebuilds it",
+        "Terraform refuses at plan",
+      ],
+      answer: [1],
+      explain: "Fargate doesn't emulate. Build for the task's architecture.",
+    },
+    {
+      q: "What is wrong with letting ECS create the log group on first start instead of declaring it in Terraform?",
+      options: [
+        "Nothing",
+        "It has no retention (kept and billed forever) and isn't removed by destroy",
+        "Logs are lost",
+        "ECS can't create log groups",
+      ],
+      answer: [1],
+      explain: "Anything created outside Terraform outlives destroy. Declare it, with retention.",
+    },
+    {
+      q: "Why is <code>-target</code> used in this unit's Makefile, and why is it not normal practice?",
+      options: [
+        "To speed up plans; it's fine to always use",
+        "To create the registry before an image can be pushed; it applies part of the configuration, leaving the rest out of step, so it's for exceptions only",
+        "Because Fargate requires it",
+        "To skip the state lock",
+      ],
+      answer: [1],
+      explain: "Terraform warns on every targeted run. Unit 9 removes the need by moving the registry to bootstrap.",
+    },
+    {
+      q: "During a rolling deploy with default settings and desired count 2, how many tasks can run at once?",
+      options: ["2", "Up to 4", "1", "3 exactly"],
+      answer: [1],
+      explain: "Default maximum percent is 200 and minimum healthy is 100: new tasks start before old ones stop.",
+    },
+  ],
+}, document.getElementById("quiz"))
+</script>
+</body>
+</html>

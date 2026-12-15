@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 3 · Project: The first resource</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ecr_repository" target="_blank">aws_ecr_repository ↗</a>
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ecr_lifecycle_policy" target="_blank">aws_ecr_lifecycle_policy ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/cli/commands/providers/lock" target="_blank">providers lock ↗</a>
+</header>
+<main>
+  <h1>Unit 3 · Project: The first resource</h1>
+  <p class="subtitle">Create the dev environment's first two resources, then change them on purpose to see each kind of plan: update in place, replace, and destroy. You'll also look inside the state file once, before Unit 5 moves it somewhere safer.</p>
+
+  <div class="objectives">
+    <strong>Deliverables</strong> in your repo: <code>envs/dev/versions.tf</code>, <code>providers.tf</code>, <code>main.tf</code>, <code>.terraform.lock.hcl</code> with four platforms. Nothing left in AWS at the end.<br>
+    <strong>Compare with:</strong> <code>unit-03-core-loop/solution/</code>.<br>
+    <strong>Time:</strong> about 2 hours. <strong>Cost:</strong> nothing (an empty registry is free).
+  </div>
+
+  <h2>Lab</h2>
+<pre><code>cd ~/tf-labs/terraform-aws-slo-service
+mkdir -p envs/dev &amp;&amp; cd envs/dev
+aws sso login --profile tf-labs &amp;&amp; export AWS_PROFILE=tf-labs</code></pre>
+  <div class="steps">
+    <div class="step">
+      <h3>Write the configuration</h3>
+      <p>Three files, from lesson sections 1, 2 and 7: <code>versions.tf</code> (<code>required_version</code>, the AWS provider pinned with <code>~&gt; 6.75</code>), <code>providers.tf</code> (region and <code>default_tags</code> with Project, Environment and ManagedBy), and <code>main.tf</code> with:</p>
+      <ul>
+        <li><code>aws_ecr_repository.app</code>, named <code>slo-service-dev</code>, immutable tags, scan on push, <code>force_delete = true</code>.</li>
+        <li><code>aws_ecr_lifecycle_policy.app</code> that keeps the 10 newest images, its <code>policy</code> written with <code>jsonencode</code>. Look up the policy format in the resource's registry page; don't copy it from the solution.</li>
+      </ul>
+      <p>Comment every argument whose purpose isn't obvious, the way you'd want a reviewer to see it.</p>
+    </div>
+    <div class="step">
+      <h3>init, fmt, validate</h3>
+<pre><code>terraform init
+ls -a .terraform/providers/registry.terraform.io/hashicorp/aws/
+cat .terraform.lock.hcl
+terraform fmt -check || terraform fmt -diff
+terraform validate</code></pre>
+      <p>Now break it: misspell <code>image_tag_mutability</code> and run <code>validate</code>. Then put the spelling back and set it to <code>"SOMETIMES"</code>. Does validate catch the bad value? (Some providers validate values offline, some only fail at apply. Note which happens here.)</p>
+    </div>
+    <div class="step">
+      <h3>Plan, then apply</h3>
+<pre><code>terraform plan -out=tfplan
+terraform show tfplan | less
+terraform apply tfplan</code></pre>
+      <p>Before applying, predict the summary line. After: open ECR in the console (Singapore) and find the repository and its tags. Then:</p>
+<pre><code>terraform state list
+terraform state show aws_ecr_repository.app
+terraform plan            <span class="c"># expect: No changes</span></code></pre>
+    </div>
+    <div class="step">
+      <h3>Look inside the state file once</h3>
+<pre><code>python3 -m json.tool terraform.tfstate | less</code></pre>
+      <p>Find: the <code>serial</code> (increases on every write), the <code>lineage</code> (a unique ID for this state's history), and your repository's <code>arn</code>, which contains your account ID. That's one reason state never goes in git. Don't edit it.</p>
+    </div>
+    <div class="step">
+      <h3>Three kinds of change</h3>
+      <p>Make each change, run <code>terraform plan</code>, write down the symbol and the summary line, then undo the change before the next one.</p>
+      <ol>
+        <li>Set <code>scan_on_push = false</code>. Expect <code>~</code>.</li>
+        <li>Change <code>name</code> to <code>slo-service-dev2</code>. Expect <code>-/+</code> and <code># forces replacement</code>. Don't apply.</li>
+        <li>Comment out the whole lifecycle policy resource. Expect <code>-</code>.</li>
+      </ol>
+      <p>Then do one for real: add a tag <code>Owner = "you"</code> to the repository's own <code>tags</code> argument, apply, and check the console shows it next to the default tags. Remove it again and apply.</p>
+    </div>
+    <div class="step">
+      <h3>Drift, by hand</h3>
+      <p>In the console, edit the repository and turn <em>Scan on push</em> off. Run <code>terraform plan</code>. Terraform reads the real setting and proposes to turn it back on. That's drift detection; apply to fix it.</p>
+    </div>
+    <div class="step">
+      <h3>Debug logging</h3>
+<pre><code>TF_LOG=DEBUG TF_LOG_PATH=/tmp/tf-debug.log terraform plan
+grep -i 'DescribeRepositories' /tmp/tf-debug.log | head
+rm /tmp/tf-debug.log</code></pre>
+      <p>Find the API call the provider made to refresh the repository.</p>
+    </div>
+    <div class="step">
+      <h3>Lock for every platform, destroy, commit</h3>
+<pre><code>terraform providers lock -platform=darwin_arm64 -platform=darwin_amd64 \
+  -platform=linux_amd64 -platform=linux_arm64
+terraform destroy          <span class="c"># read it: 2 to destroy</span>
+rm tfplan
+cd ../.. &amp;&amp; git status    <span class="c"># state and tfplan must not appear</span>
+git add -A &amp;&amp; git commit -m "Add dev environment with the image registry"</code></pre>
+      <p>Destroy left <code>terraform.tfstate</code> in the folder, nearly empty. It stays until Unit 5. Leave it there; git ignores it.</p>
+    </div>
+  </div>
+
+  <h2>Interview drill</h2>
+  <div class="callout drill">
+    <strong>"Walk me through terraform apply." 5 minutes, out loud</strong>
+    The interviewer says: "Walk me through what happens, step by step, when I run <code>terraform apply</code> in a folder that already has some resources. Then tell me what happens if it fails half-way." Talk for five minutes, no notes.
+  </div>
+  <table class="rubric">
+    <tr><th>Score yourself</th><th>0</th><th>1</th><th>2</th></tr>
+    <tr><td>Inputs</td><td>Only mentioned the .tf files</td><td>Files and state</td><td>Files, state (and its backend and lock), provider versions from the lock file, credentials from the environment</td></tr>
+    <tr><td>Plan</td><td>"It makes the changes"</td><td>"It compares and makes a plan"</td><td>Refresh from the API, diff against config, actions per resource, the confirmation prompt</td></tr>
+    <tr><td>Ordering</td><td>Not mentioned</td><td>"In order"</td><td>Dependency graph from references, parallel where independent, reverse order for destroys</td></tr>
+    <tr><td>State writes</td><td>Not mentioned</td><td>"Saves state at the end"</td><td>State updated as each resource completes, so a crash keeps what succeeded</td></tr>
+    <tr><td>Failure</td><td>"It rolls back"</td><td>"It stops"</td><td>Stops, keeps completed resources in state, no rollback; fix and re-apply, and the plan contains only what's left</td></tr>
+  </table>
+  <p>8 to 10: ready. 5 to 7: re-read sections 3 to 5 and try again tomorrow. Under 5: redo the lab's change step while saying out loud what each plan means.</p>
+  <details class="answer"><summary>Model answer</summary>
+    <p>"First Terraform loads every <code>.tf</code> file in the folder and checks it. It reads the lock file to know which provider version to use, and starts the AWS provider, which finds credentials the way the AWS CLI does.</p>
+    <p>Then it gets the state. With a remote backend it takes a lock first so nobody else can apply at the same time. Next it refreshes: for each resource in state, the provider asks AWS for the object's current settings. Then it compares three things, the configuration, the refreshed state, and what's there, and works out an action per resource: create, update in place, replace, destroy, or nothing.</p>
+    <p>It builds a dependency graph from references between resources, so things are created in the right order and independent things in parallel, up to ten at a time. It shows the plan and waits for yes.</p>
+    <p>During apply, as each resource finishes, its new attributes, like IDs that AWS just assigned, are written to state. If something fails half-way, Terraform stops, reports the error and releases the lock. Everything that succeeded exists and is in state. There's no rollback. You fix the cause, run apply again, and the new plan only contains what's still missing. That's one difference from CloudFormation, which rolls a failed update back."</p>
+  </details>
+
+  <h2>Done when</h2>
+  <ul class="checklist" data-unit="3">
+    <li>The registry was created from a saved plan, appeared in the console, and a second plan said "No changes".</li>
+    <li>You saw and wrote down an update, a replace and a destroy plan.</li>
+    <li>You created drift in the console and fixed it with apply.</li>
+    <li>The lock file has hashes for four platforms and is committed; state and plan files are not.</li>
+    <li>Everything is destroyed.</li>
+    <li>You did the drill against the timer and scored yourself.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="quiz.html">← Quiz</a>
+    <a class="btn" href="../unit-04-language/lesson.html">Unit 4: The language →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+</body>
+</html>

@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 1 · Quiz</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Unit 1 · Quiz</h1>
+  <p class="subtitle">Answer each question and press <strong>Check answer</strong>. Aim for 80% or more.</p>
+  <div id="quiz"></div>
+  <div class="next">
+    <a class="btn ghost" href="lesson.html">← Lesson</a>
+    <a class="btn" href="project.html">Project →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>
+renderQuiz({
+  unit: 1,
+  questions: [
+    {
+      q: "A Bash script creates a VPC, subnets and a load balancer with the AWS CLI. Which problems does it solve compared with clicking in the console?",
+      options: [
+        "The setup can be reviewed in a pull request",
+        "Running it a second time safely does nothing",
+        "The same setup can be built again in another account",
+        "Changing one setting later needs no new code",
+      ],
+      answer: [0, 2],
+      explain: "A script is reviewable and repeatable from scratch. It is imperative, though: a second run tries to create everything again, and every later change or deletion needs its own steps written by hand.",
+    },
+    {
+      q: "You run <code>terraform apply</code>, it succeeds, and you immediately run <code>terraform apply</code> again with no changes to the files. What happens?",
+      options: [
+        "Everything is destroyed and re-created",
+        "The plan is empty and nothing changes",
+        "It fails because the resources already exist",
+        "It creates a second copy of every resource",
+      ],
+      answer: [1],
+      explain: "Terraform compares the configuration with state and with what exists in AWS. They agree, so there is nothing to do. That is idempotence.",
+    },
+    {
+      q: "On Tuesday a colleague changes a security group rule in the AWS console. Nobody runs Terraform until Friday. When does Terraform notice?",
+      options: [
+        "Immediately: Terraform watches the account",
+        "On Friday, when someone runs a plan",
+        "Never: Terraform only knows what is in state",
+        "When the security group is next deleted",
+      ],
+      answer: [1],
+      explain: "Terraform is not a reconciliation loop. It reads real infrastructure only when you run plan or apply, and then proposes to put the rule back the way the code says.",
+    },
+    {
+      q: "An apply needs to create 10 resources. The 7th fails with a permissions error. What is the situation afterwards?",
+      options: [
+        "All 10 are rolled back and nothing exists",
+        "Resources 1 to 6 exist and are recorded in state; you fix the cause and apply again",
+        "Resources 1 to 6 exist but Terraform has lost track of them",
+        "Terraform retries the 7th until it succeeds",
+      ],
+      answer: [1],
+      explain: "Terraform is not transactional. What succeeded is real and in state. The next plan only contains what's still missing. CloudFormation, by contrast, rolls a failed stack update back.",
+    },
+    {
+      q: "What is the state file mainly for?",
+      options: [
+        "Caching the provider binary",
+        "Mapping each resource in the configuration to the real object it manages, by ID",
+        "Storing the plan for later",
+        "Recording which user ran the last apply",
+      ],
+      answer: [1],
+      explain: "Without the mapping, Terraform can't tell its load balancer from any other load balancer in the account. Unit 5 covers state in depth.",
+    },
+    {
+      q: "AWS released a new load balancer feature yesterday. You can't find an argument for it in Terraform. Most likely why?",
+      options: [
+        "Terraform core doesn't support load balancers",
+        "The AWS provider hasn't added it yet",
+        "You need HCP Terraform for new features",
+        "HCL can't express new features",
+      ],
+      answer: [1],
+      explain: "Everything AWS-specific lives in the provider. New AWS features appear in Terraform when the provider adds them, usually in days or weeks. CloudFormation often has them on launch day.",
+    },
+    {
+      q: "Which jobs is Terraform the wrong tool for?",
+      options: [
+        "Installing packages and editing config files inside a running server",
+        "Creating a VPC and its subnets",
+        "Continuously reverting hand changes the moment they happen",
+        "Creating an IAM role and its policy",
+      ],
+      answer: [0, 2],
+      explain: "Inside-the-machine configuration belongs to a config manager or, better, to an image built in CI. Terraform runs on demand; nothing watches for changes between runs.",
+    },
+    {
+      q: "Your company manages only AWS, wants AWS to store the state, and wants a failed update rolled back automatically. Which tool fits those requirements best?",
+      options: ["Terraform", "CloudFormation", "Pulumi", "OpenTofu"],
+      answer: [1],
+      explain: "Those are CloudFormation's strengths. Terraform wins when you manage several platforms or want state and tooling you control. The point in an interview is to give the trade-off, not to say one tool always wins.",
+    },
+    {
+      q: "Why does OpenTofu exist?",
+      options: [
+        "AWS wrote it to replace CloudFormation",
+        "It was forked from Terraform in 2023 after HashiCorp moved Terraform to the Business Source License",
+        "It is Terraform's new name since version 1.6",
+        "It is a hosted service for running Terraform",
+      ],
+      answer: [1],
+      explain: "OpenTofu is an open-source fork run by the Linux Foundation. It uses the same language and providers. The hosted service is HCP Terraform.",
+    },
+    {
+      q: "What belongs in an architecture decision record?",
+      options: [
+        "The context, the decision, and its consequences",
+        "A full design document with every alternative",
+        "Meeting notes from the discussion",
+        "Edits whenever the decision changes",
+      ],
+      answer: [0],
+      explain: "An ADR is short and about one decision. When the decision changes, you write a new ADR that supersedes the old one, so the history stays readable.",
+    },
+  ],
+}, document.getElementById("quiz"))
+</script>
+</body>
+</html>

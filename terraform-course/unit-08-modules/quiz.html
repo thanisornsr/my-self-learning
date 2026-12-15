@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 8 · Quiz</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Unit 8 · Quiz</h1>
+  <p class="subtitle">Answer each question and press <strong>Check answer</strong>. Aim for 80% or more.</p>
+  <div id="quiz"></div>
+  <div class="next">
+    <a class="btn ghost" href="lesson.html">← Lesson</a>
+    <a class="btn" href="project.html">Project →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>
+renderQuiz({
+  unit: 8,
+  questions: [
+    {
+      q: "The root module needs the VPC ID created inside <code>module.network</code>. How does it get it?",
+      options: [
+        "<code>module.network.aws_vpc.main.id</code>",
+        "An <code>output \"vpc_id\"</code> in the module, read as <code>module.network.vpc_id</code>",
+        "A data source in the root",
+        "<code>var.vpc_id</code>",
+      ],
+      answer: [1],
+      explain: "Outputs are the only way out of a module. The resource address is valid in state and moved blocks, not in expressions.",
+    },
+    {
+      q: "You moved <code>aws_lb.main</code> into <code>module.service</code> without a <code>moved</code> block. What does the plan show for it?",
+      options: [
+        "A move",
+        "Destroy <code>aws_lb.main</code>, create <code>module.service.aws_lb.main</code>",
+        "No changes",
+        "An error",
+      ],
+      answer: [1],
+      explain: "New address, new object. For a load balancer that also means a new DNS name.",
+    },
+    {
+      q: "After adding the moved blocks the plan says: \"18 to move, 0 to add, 1 to change, 0 to destroy\". What should you do?",
+      options: [
+        "Apply: the moves are what matter",
+        "Find out why one resource changes, fix the module until the plan is moves only, then apply",
+        "Delete the moved blocks",
+        "Use -target to apply only the moves",
+      ],
+      answer: [1],
+      explain: "A refactor should change nothing. The one change is an unintended difference between old and new code.",
+    },
+    {
+      q: "Why don't child modules contain <code>provider</code> blocks?",
+      options: [
+        "Terraform forbids it",
+        "Providers are configured once in the root and passed down; a module with its own provider block can't use count or for_each and is hard to remove",
+        "It makes init slower",
+        "Modules can't use providers",
+      ],
+      answer: [1],
+      explain: "Modules declare which providers they need (required_providers), not how they're configured.",
+    },
+    {
+      q: "Which version constraint belongs in a reusable module's <code>required_providers</code>?",
+      options: ["<code>= 6.75.0</code>", "<code>&gt;= 6.75, &lt; 7.0</code>", "None at all", "<code>~&gt; 6.75.0</code>"],
+      answer: [1],
+      explain: "A range the module works with. Tight pins in modules make roots that combine several modules impossible to resolve. Roots pin exactly through the lock file.",
+    },
+    {
+      q: "What does <code>source = \"git::https://github.com/org/modules.git//network?ref=v1.4.0\"</code> mean?",
+      options: [
+        "The network folder of that repository, at tag v1.4.0",
+        "The whole repository, branch network",
+        "Version 1.4.0 from the Terraform Registry",
+        "A local copy",
+      ],
+      answer: [0],
+      explain: "The double slash marks a sub-folder; <code>ref</code> is a tag, branch or commit.",
+    },
+    {
+      q: "A <code>run</code> block in a <code>.tftest.hcl</code> file has <code>command = plan</code> and the file has <code>mock_provider \"aws\" {}</code>. What happens on <code>terraform test</code>?",
+      options: [
+        "Resources are created in AWS and destroyed",
+        "Terraform plans the module against a fake AWS provider and checks the assertions; nothing is created and no credentials are needed",
+        "Only syntax is checked",
+        "It fails without credentials",
+      ],
+      answer: [1],
+      explain: "Mocks invent values for computed attributes. Use override_resource or mock_data where the invented value doesn't fit.",
+    },
+    {
+      q: "What does <code>expect_failures = [var.subnet_ids]</code> in a run block do?",
+      options: [
+        "Skips the run if the variable is invalid",
+        "The run passes only if the validation on <code>var.subnet_ids</code> fails",
+        "Ignores errors from that variable",
+        "Marks the test as flaky",
+      ],
+      answer: [1],
+      explain: "That's how you test validations: give a bad value, expect that exact check to fail.",
+    },
+    {
+      q: "When is a public registry module like <code>terraform-aws-modules/vpc/aws</code> a good choice?",
+      options: [
+        "Always: it's better tested than your own code",
+        "Never: it's third-party code",
+        "When it matches the need, it's pinned, and someone reads the changelog and plan on every upgrade",
+        "Only for prod",
+      ],
+      answer: [2],
+      explain: "It's a trade: less code to write, more surface to review. Pin and read either way.",
+    },
+  ],
+}, document.getElementById("quiz"))
+</script>
+</body>
+</html>

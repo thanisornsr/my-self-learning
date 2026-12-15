@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 6 · Networking as code</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://docs.aws.amazon.com/vpc/latest/userguide/how-it-works.html" target="_blank">How Amazon VPC works ↗</a>
+  <a href="https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html" target="_blank">Security groups ↗</a>
+  <a href="https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html" target="_blank">NAT gateways ↗</a>
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/vpc_security_group_ingress_rule" target="_blank">SG rule resources ↗</a>
+</header>
+<main>
+  <h1>Unit 6 · Networking as code</h1>
+  <p class="subtitle">You know routing, subnets and firewalls. This unit maps that knowledge onto AWS's names and rules, builds the network the service will run in, and makes one cost decision you'll defend in interviews: no NAT gateway.</p>
+
+  <div class="objectives">
+    <strong>By the end of this unit you can:</strong>
+    <ul>
+      <li>Explain a VPC, subnets, availability zones, route tables and internet gateways, and what makes a subnet "public".</li>
+      <li>Write security groups that refer to each other instead of to IP ranges, using one resource per rule.</li>
+      <li>Explain what a NAT gateway does, what it costs, and the trade-off of running without one.</li>
+      <li>Build a network with <code>for_each</code> that changes size by changing one variable.</li>
+    </ul>
+  </div>
+
+  <h2>1. The pieces</h2>
+  <table>
+    <tr><th>AWS name</th><th>What it is, in network terms</th></tr>
+    <tr><td><strong>Region</strong></td><td>A geographic area (<code>ap-southeast-1</code>, Singapore). Most resources belong to exactly one region.</td></tr>
+    <tr><td><strong>Availability zone (AZ)</strong></td><td>One or more data centres inside a region with separate power and networking, named like <code>ap-southeast-1a</code>. Spreading across two AZs survives one zone failing.</td></tr>
+    <tr><td><strong>VPC</strong> (Virtual Private Cloud)</td><td>Your private network in one region, with an IPv4 range you choose (here <code>10.20.0.0/16</code>). Isolated from other VPCs unless you connect them.</td></tr>
+    <tr><td><strong>Subnet</strong></td><td>A slice of the VPC's range, in exactly one AZ. Resources with network interfaces (load balancers, tasks) are placed in subnets.</td></tr>
+    <tr><td><strong>Route table</strong></td><td>Routes for the subnets associated with it. Every table has a built-in <em>local</em> route for the VPC's range, so everything inside the VPC can reach everything else (subject to security groups).</td></tr>
+    <tr><td><strong>Internet gateway (IGW)</strong></td><td>The VPC's door to the internet. Free, highly available, and it does the 1:1 translation between a resource's private address and its public IP.</td></tr>
+    <tr><td><strong>Security group (SG)</strong></td><td>A stateful firewall attached to a network interface. Allow rules only; return traffic is allowed automatically.</td></tr>
+    <tr><td><strong>Network ACL</strong></td><td>A stateless firewall on a whole subnet, with allow and deny rules. The default allows everything; this course leaves it alone and uses security groups.</td></tr>
+  </table>
+  <p>A subnet is <strong>public</strong> when its route table sends <code>0.0.0.0/0</code> to an internet gateway. That's the only difference. A resource in a public subnet is reachable from the internet only if it also has a public IP <em>and</em> a security group allows the traffic.</p>
+  <p>AWS reserves five addresses in each subnet (network, VPC router, DNS, one for future use, broadcast), so a /24 gives 251 usable addresses.</p>
+
+  <h2>2. The design</h2>
+<pre class="diagram">                              <span class="b">internet</span>
+                              │
+<span class="d">                    ┌─────────┴─────────┐</span>
+<span class="d">                    │ internet gateway  │</span>
+<span class="d">                    └─────────┬─────────┘</span>
+ VPC 10.20.0.0/16             │   route table: 0.0.0.0/0 → IGW
+┌─────────────────────────────┴─────────────────────────────┐
+│ <span class="g">public 10.20.0.0/24</span> (AZ a)  │ <span class="g">public 10.20.1.0/24</span> (AZ b)  │
+│                             │                             │
+│   ┌──────────┐              │   ┌──────────┐              │
+│   │ <span class="y">ALB node</span> │  <span class="y">SG alb</span>      │   │ <span class="y">ALB node</span> │  <span class="y">SG alb</span>      │
+│   └────┬─────┘              │   └────┬─────┘              │
+│        ▼ 8080               │        ▼ 8080               │
+│   ┌──────────┐              │   ┌──────────┐              │
+│   │ <span class="p">task</span>     │  <span class="p">SG tasks</span>    │   │ <span class="p">task</span>     │  <span class="p">SG tasks</span>    │
+│   └──────────┘              │   └──────────┘              │
+└─────────────────────────────┴─────────────────────────────┘
+ <span class="y">SG alb</span>:   80 in from anywhere; out only to SG tasks, 8080
+ <span class="p">SG tasks</span>: 8080 in from SG alb only; 443 out</pre>
+  <ul>
+    <li>Two AZs, one public /24 in each, built with <code>for_each</code> over the zone-to-CIDR map from Unit 4.</li>
+    <li>One route table for both subnets, with a default route to the internet gateway.</li>
+    <li>The load balancer (Unit 7) accepts HTTP from anywhere and may only send to the tasks' security group.</li>
+    <li>The tasks accept traffic only from the load balancer's security group, on the container port. Outbound, only HTTPS: pulling the image from ECR and sending logs to CloudWatch are both HTTPS calls to AWS endpoints.</li>
+    <li>The VPC's <strong>default security group</strong>, which AWS creates with every VPC and which allows all traffic between its members, is taken over with <code>aws_default_security_group</code> and left with no rules, so nothing launched without an explicit group gets open access.</li>
+  </ul>
+
+  <h2>3. Why no NAT gateway</h2>
+  <p>The standard layout puts tasks in <strong>private subnets</strong> (no route to the internet gateway) and gives them outbound access through a <strong>NAT gateway</strong>: a managed, many-to-one address translator that sits in a public subnet. Private tasks can then pull images and send logs, and nothing on the internet can start a connection to them.</p>
+  <p>A NAT gateway is billed for every hour it exists plus every gigabyte it processes. In <code>ap-southeast-1</code> the hourly charge alone is more than this project's whole monthly budget if left running, and you'd need one per AZ for zone failure tolerance. (Exact prices are on <a href="../cost.html">Cost</a>.)</p>
+  <p>The alternatives, with their trade-offs:</p>
+  <table>
+    <tr><th>Option</th><th>Idle cost</th><th>Exposure</th></tr>
+    <tr><td>Private subnets + NAT gateway per AZ</td><td>Highest: hourly per gateway</td><td>Tasks unreachable from the internet by construction</td></tr>
+    <tr><td>Private subnets + <strong>VPC endpoints</strong> (private connections to ECR, S3, CloudWatch Logs, without the internet)</td><td>Interface endpoints are also billed hourly per AZ, and you need several</td><td>As above, and traffic to AWS never leaves AWS's network</td></tr>
+    <tr><td><strong>Public subnets, public IP per task, strict security groups</strong> (this course)</td><td>Zero when destroyed; a public IPv4 address per running task, cents a day</td><td>Reachable only through rules you wrote. A wrong rule exposes the task directly</td></tr>
+  </table>
+  <p>This is a legitimate design that you can defend because you know its weakness: the security group is the only barrier. Unit 12 adds checkov to CI, which fails on rules such as SSH or HTTP open to <code>0.0.0.0/0</code>; the load balancer's HTTP rule is the one documented exception. Scanners don't catch everything (in testing, a rule opening <em>all</em> ports passed), so review rules by eye too. At work, with a real budget, private subnets are the default. Write that in the decision record, which is what interviewers want to hear: "I chose X because of constraint Y, and here's what I'd change when Y goes away."</p>
+
+  <h2>4. Security groups as code</h2>
+<pre><code><span class="k">resource</span> <span class="s">"aws_security_group"</span> <span class="s">"tasks"</span> {
+  name   = <span class="s">"${local.name}-tasks"</span>
+  vpc_id = aws_vpc.main.id
+}
+
+<span class="k">resource</span> <span class="s">"aws_vpc_security_group_ingress_rule"</span> <span class="s">"tasks_from_alb"</span> {
+  security_group_id            = aws_security_group.tasks.id
+  ip_protocol                  = <span class="s">"tcp"</span>
+  from_port                    = var.container_port
+  to_port                      = var.container_port
+  referenced_security_group_id = aws_security_group.alb.id     <span class="c"># a group, not a CIDR</span>
+}</code></pre>
+  <ul>
+    <li><strong>Refer to groups, not addresses.</strong> "From the load balancer's group" stays correct when the load balancer's IPs change, which they do.</li>
+    <li><strong>One resource per rule.</strong> <code>aws_vpc_security_group_ingress_rule</code> and <code>..._egress_rule</code> are the current way. The older inline <code>ingress { }</code> blocks inside <code>aws_security_group</code>, and the older <code>aws_security_group_rule</code> resource, still work, but mixing styles on one group makes them fight: each apply removes the other's rules. You'll meet all three in existing code; the provider docs recommend the per-rule resources.</li>
+    <li><strong>A new security group has no ingress rules and, when created by Terraform, no egress rules either.</strong> AWS adds an allow-all egress rule to every new group, and the AWS provider removes it so the group has only what you declare. Here the tasks get only 443 out and the load balancer only the container port to the tasks.</li>
+    <li>The two groups refer to each other (ALB egress to the tasks, task ingress from the ALB). Because the rules are separate resources, that's not a cycle: both groups are created first, then the rules.</li>
+  </ul>
+
+  <h2>5. Who gets a public IP</h2>
+  <p><code>map_public_ip_on_launch</code> on a subnet gives every new EC2 network interface in it a public IP. It's set to <code>false</code> here; the ECS service in Unit 7 asks for a public IP per task explicitly (<code>assign_public_ip = true</code>). That keeps the decision visible next to the thing that needs it.</p>
+  <p>Since 2024 AWS bills every public IPv4 address per hour, attached or not. A load balancer in two AZs has (at least) two; each running task has one. Small amounts, but it's why <code>terraform destroy</code> at the end of a session matters.</p>
+
+  <h2>6. Sizing by variable</h2>
+  <p>Because subnets and associations are <code>for_each</code> over <code>local.public_subnets</code>, going from two AZs to three is <code>-var az_count=3</code>: the plan shows one subnet and one association to add, nothing else. Going back removes exactly those two. That's the benefit of <code>for_each</code> from Unit 4, and the lab shows it.</p>
+
+  <div class="callout team">
+    <strong>What they mean when they say…</strong>
+    <dl>
+      <dt>Is it in a private subnet?</dt>
+      <dd>Can anything on the internet start a connection to it, regardless of security groups? Here the answer is "no, it's public, protected by SGs, and here's why".</dd>
+      <dt>NAT costs are killing us.</dt>
+      <dd>NAT gateway hourly and per-GB charges, often from image pulls or logs. VPC endpoints for S3 (free, gateway type) and ECR are the usual fix.</dd>
+      <dt>Reference the SG, don't hard-code CIDRs.</dt>
+      <dd>Allow traffic from a security group ID, so the rule follows the resource instead of its addresses.</dd>
+      <dt>Multi-AZ.</dt>
+      <dd>At least two zones for everything in the request path, so one zone failing doesn't take you down.</dd>
+      <dt>The default SG is wide open.</dt>
+      <dd>It allows all traffic between members. Manage it in Terraform and empty it.</dd>
+    </dl>
+  </div>
+
+  <h2>Summary</h2>
+  <ul>
+    <li>VPC = your network in one region; subnets live in one AZ; a subnet is public when its route table points <code>0.0.0.0/0</code> at an internet gateway.</li>
+    <li>Security groups are stateful allow lists. Refer to other groups, one resource per rule, and empty the default group.</li>
+    <li>No NAT gateway: zero idle cost, at the price of public IPs and security groups as the only barrier. Know the trade-off and the alternatives.</li>
+    <li><code>for_each</code> over a zone map makes the network size a single variable.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="../unit-05-state/project.html">← Unit 5</a>
+    <a class="btn" href="quiz.html">Quiz →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>trackLesson(6)</script>
+</body>
+</html>

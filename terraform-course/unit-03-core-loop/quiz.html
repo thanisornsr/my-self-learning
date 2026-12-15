@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 3 · Quiz</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Unit 3 · Quiz</h1>
+  <p class="subtitle">Answer each question and press <strong>Check answer</strong>. Aim for 80% or more.</p>
+  <div id="quiz"></div>
+  <div class="next">
+    <a class="btn ghost" href="lesson.html">← Lesson</a>
+    <a class="btn" href="project.html">Project →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>
+renderQuiz({
+  unit: 3,
+  questions: [
+    {
+      q: "What is the address of this resource? <code>resource \"aws_ecr_repository\" \"app\" { name = \"slo-service-dev\" }</code>",
+      options: ["<code>slo-service-dev</code>", "<code>aws_ecr_repository.app</code>", "<code>app</code>", "<code>aws.ecr_repository.slo-service-dev</code>"],
+      answer: [1],
+      explain: "Type plus local name. The <code>name</code> argument is the name AWS sees; Terraform tracks the resource by its address.",
+    },
+    {
+      q: "Which commands contact AWS?",
+      options: ["<code>terraform fmt</code>", "<code>terraform validate</code>", "<code>terraform plan</code>", "<code>terraform apply</code>"],
+      answer: [2, 3],
+      explain: "fmt and validate work offline on your files. Plan reads (refreshes) every object in state; apply also changes things.",
+    },
+    {
+      q: "A plan line reads <code>-/+ resource \"aws_ecr_repository\" \"app\"</code> with <code># forces replacement</code> next to <code>name</code>. What will apply do?",
+      options: [
+        "Rename the repository in place",
+        "Delete the repository, with its images, and create a new one with the new name",
+        "Create the new repository and keep the old one",
+        "Nothing until you run destroy",
+      ],
+      answer: [1],
+      explain: "ECR can't rename a repository, so Terraform replaces it: destroy, then create. With <code>force_delete = true</code> the images go too.",
+    },
+    {
+      q: "In a plan, an attribute shows <code>(known after apply)</code>. What does it mean?",
+      options: [
+        "Terraform failed to read it",
+        "AWS decides the value when the object is created, so it can't be known yet",
+        "The value is secret",
+        "The provider doesn't support that attribute",
+      ],
+      answer: [1],
+      explain: "IDs, ARNs and URLs are assigned by AWS. Anything that references them is also unknown until apply.",
+    },
+    {
+      q: "Resource B uses <code>aws_ecr_repository.app.name</code> in one of its arguments. What does Terraform do with that?",
+      options: [
+        "Creates B first, then the repository",
+        "Creates the repository first, then B; on destroy, deletes B first",
+        "Creates both at the same time",
+        "Requires a <code>depends_on</code> to order them",
+      ],
+      answer: [1],
+      explain: "A reference is an implicit dependency. <code>depends_on</code> is only for dependencies that have no reference.",
+    },
+    {
+      q: "<code>version = \"~&gt; 6.75\"</code> for the AWS provider allows which versions?",
+      options: ["Exactly 6.75.0", "6.75.0 up to, not including, 6.76", "6.75.0 up to, not including, 7.0", "Any version from 6.75 upwards"],
+      answer: [2],
+      explain: "<code>~&gt;</code> lets the rightmost given part grow. Two parts given, so the minor version may grow but the major may not. <code>~&gt; 6.75.0</code> would stop at 6.76.",
+    },
+    {
+      q: "Why commit <code>.terraform.lock.hcl</code>?",
+      options: [
+        "It holds the state",
+        "So every machine and CI installs the same provider version and rejects packages with a wrong checksum",
+        "It speeds up plan",
+        "Terraform refuses to run without it in git",
+      ],
+      answer: [1],
+      explain: "It records the chosen version and checksums. Without it, two people can run different provider versions on the same code.",
+    },
+    {
+      q: "CI on a Linux runner fails at init with a checksum mismatch for the AWS provider, but it works on your Mac. Most likely fix?",
+      options: [
+        "Delete the lock file",
+        "Run <code>terraform providers lock</code> with the Linux platforms and commit the updated lock file",
+        "Pin the provider to an exact version",
+        "Use <code>-upgrade</code> in CI",
+      ],
+      answer: [1],
+      explain: "The lock file only has checksums for platforms that ran init. Add the platforms CI uses.",
+    },
+    {
+      q: "You ran <code>terraform plan -out=tfplan</code> and a colleague reviewed the output. What is the advantage of <code>terraform apply tfplan</code> over a plain <code>terraform apply</code>?",
+      options: [
+        "It's faster",
+        "It does exactly the reviewed actions; a fresh plan could differ if something changed in between",
+        "It skips the state lock",
+        "It works without credentials",
+      ],
+      answer: [1],
+      explain: "A saved plan is what was reviewed. If the infrastructure or code changed since, applying the saved plan fails instead of doing something new.",
+    },
+    {
+      q: "An apply fails with a vague error. What gets you the AWS API request and response that failed?",
+      options: [
+        "<code>terraform validate</code>",
+        "<code>TF_LOG=DEBUG</code> (written to a file outside the repo with <code>TF_LOG_PATH</code>)",
+        "<code>terraform fmt -diff</code>",
+        "<code>terraform show</code>",
+      ],
+      answer: [1],
+      explain: "Debug logs include every API call. They can include sensitive data, so keep them out of the repo and tickets.",
+    },
+  ],
+}, document.getElementById("quiz"))
+</script>
+</body>
+</html>

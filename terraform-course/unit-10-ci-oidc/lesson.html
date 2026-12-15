@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 10 · CI/CD with OIDC</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://docs.github.com/en/actions/concepts/security/openid-connect" target="_blank">GitHub OIDC ↗</a>
+  <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html" target="_blank">IAM OIDC providers ↗</a>
+  <a href="https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments" target="_blank">GitHub environments ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/tutorials/automation/automate-terraform" target="_blank">Terraform in automation ↗</a>
+</header>
+<main>
+  <h1>Unit 10 · CI/CD with OIDC</h1>
+  <p class="subtitle">From now on, nothing reaches AWS from your laptop except bootstrap. Pull requests get checks and a plan; a merge builds the image once, deploys dev, and waits for your approval to deploy prod. AWS access comes from short-lived tokens, with no keys stored anywhere. And the repo goes public.</p>
+
+  <div class="objectives">
+    <strong>By the end of this unit you can:</strong>
+    <ul>
+      <li>Design a Terraform pipeline: checks and plan on pull requests, ordered applies on merge, an approval gate for prod.</li>
+      <li>Explain how GitHub's OIDC tokens become AWS credentials, and write trust policies that accept exactly the jobs you mean.</li>
+      <li>Separate a read-only plan role from per-environment apply roles.</li>
+      <li>Name the risks of running Terraform in CI: untrusted code in plans, the plan/apply gap, concurrent runs, secrets in logs.</li>
+      <li>Scan a repository's full history for secrets before making it public.</li>
+    </ul>
+  </div>
+
+  <h2>1. Why CI applies, not people</h2>
+  <ul>
+    <li><strong>One path to production.</strong> Every change is a pull request with a plan attached, reviewed, merged, applied by the same pipeline. The git log is the change log.</li>
+    <li><strong>Nobody needs write access to prod</strong> from a laptop. People keep read-only roles; the pipeline holds the only apply role, and only for the main branch.</li>
+    <li><strong>Same tool versions every time:</strong> the pipeline pins Terraform, providers (lock file) and linters.</li>
+  </ul>
+  <p>The shape of this project's pipeline:</p>
+<pre class="diagram"><span class="b">pull request</span>  ──►  <span class="y">checks</span>: fmt, validate, terraform test, tflint, go test
+                   └─►  <span class="y">plan</span> dev + prod (read-only role)  ──►  shown on the PR
+
+<span class="b">merge to main</span> ──►  <span class="y">checks</span>
+                   └─►  <span class="g">deploy-dev</span>: build image once, apply dev, smoke test
+                            └─►  <span class="r">approval</span>  ──►  <span class="g">deploy-prod</span>: same tag, apply prod
+
+<span class="b">every night</span>   ──►  <span class="p">teardown</span>: destroy dev and prod</pre>
+  <p>Hosted alternatives do the same job: <strong>HCP Terraform</strong> runs plans and applies for you on each pull request and merge (its "VCS-driven workflow"), and <strong>Atlantis</strong> is a self-hosted bot that plans on pull requests and applies on a comment. GitHub Actions is the most portable thing to show in an interview, and nothing here is specific to it except syntax.</p>
+
+  <h2>2. OIDC: credentials without keys</h2>
+  <p>The old way was an IAM user's access key pair stored as a GitHub secret. Those keys never expire, they can leak through logs or a compromised third-party action, and rotating them is a chore nobody does. <strong>OIDC</strong> (OpenID Connect, an identity layer on OAuth 2.0) replaces them:</p>
+  <ol>
+    <li>A job with <code>permissions: id-token: write</code> asks GitHub for a <strong>token</strong>: a signed JSON Web Token (JWT) with <em>claims</em> about the job, such as <code>"sub": "repo:you/terraform-aws-slo-service:environment:prod"</code> and <code>"aud": "sts.amazonaws.com"</code>.</li>
+    <li>The job sends it to AWS STS (the Security Token Service, which issues temporary credentials) in an <code>AssumeRoleWithWebIdentity</code> call, naming a role.</li>
+    <li>STS checks the signature against an <strong>IAM OIDC identity provider</strong> you created for <code>token.actions.githubusercontent.com</code>, then checks the claims against the role's trust policy.</li>
+    <li>If both pass, STS returns credentials that expire within the hour. <code>aws-actions/configure-aws-credentials</code> does steps 1 to 4 and exports them for later steps.</li>
+  </ol>
+<pre><code><span class="k">resource</span> <span class="s">"aws_iam_openid_connect_provider"</span> <span class="s">"github"</span> {
+  url            = <span class="s">"https://token.actions.githubusercontent.com"</span>
+  client_id_list = [<span class="s">"sts.amazonaws.com"</span>]
+}
+
+<span class="c"># in the role's trust policy</span>
+condition {
+  test     = <span class="s">"StringEquals"</span>
+  variable = <span class="s">"token.actions.githubusercontent.com:sub"</span>
+  values   = [<span class="s">"repo:you/terraform-aws-slo-service:environment:prod"</span>]
+}</code></pre>
+  <p>The whole security of this rests on the <code>sub</code> condition. Its value depends on the job:</p>
+  <table>
+    <tr><th>Job</th><th><code>sub</code> claim</th></tr>
+    <tr><td>Runs in a GitHub environment</td><td><code>repo:OWNER/REPO:environment:NAME</code></td></tr>
+    <tr><td>Triggered by a pull request (no environment)</td><td><code>repo:OWNER/REPO:pull_request</code></td></tr>
+    <tr><td>Push to a branch (no environment)</td><td><code>repo:OWNER/REPO:ref:refs/heads/main</code></td></tr>
+  </table>
+  <p>Use <code>StringEquals</code> with exact values. The classic mistake is <code>StringLike</code> with <code>repo:you/*</code>, or worse a missing <code>sub</code> condition, which lets any repository on GitHub that can name your role assume it. For pull requests from forks, GitHub turns every write permission, <code>id-token</code> included, into read, so they can't get a token. The <code>pull_request</code> subject then only matches branches pushed by people with write access to the repo. Leave the repository setting "Send write tokens to workflows from pull requests" off, or that protection is gone.</p>
+
+  <h2>3. Three roles</h2>
+  <table>
+    <tr><th>Role</th><th>Trusted <code>sub</code></th><th>Permissions</th></tr>
+    <tr><td><code>slo-service-ci-plan</code></td><td><code>pull_request</code></td><td><code>ReadOnlyAccess</code>, plus writing and deleting the <code>.tflock</code> objects (taking the state lock is a write)</td></tr>
+    <tr><td><code>slo-service-ci-apply-dev</code></td><td><code>environment:dev</code>, <code>environment:dev-teardown</code></td><td><code>AdministratorAccess</code> for now; Unit 12 narrows it</td></tr>
+    <tr><td><code>slo-service-ci-apply-prod</code></td><td><code>environment:prod</code>, <code>environment:prod-teardown</code></td><td>Same, separately</td></tr>
+  </table>
+  <p>The apply roles trust <em>environments</em>, not branches, because a <strong>GitHub environment</strong> carries protection rules: which branches may deploy to it, and required reviewers who must approve each job. The <code>prod</code> environment accepts only <code>main</code> and requires your approval; <code>dev</code> accepts only <code>main</code>. The <code>-teardown</code> twins accept only <code>main</code> with no reviewer, so the nightly destroy doesn't wait for anyone. On GitHub's free plan, environment protection rules work only in public repositories, one more reason the repo goes public now.</p>
+  <p>Admin on the apply roles is a deliberate first step. The pipeline creates IAM roles, so it needs IAM permissions, and listing them precisely is Unit 12's work. Meanwhile the trust policy is what limits it: only an approved job on <code>main</code> can use it.</p>
+
+  <h2>4. Running Terraform in a pipeline</h2>
+  <ul>
+    <li><code>TF_IN_AUTOMATION=true</code> trims output meant for humans; <code>TF_INPUT=false</code> makes a missing variable an error instead of a prompt that hangs the job.</li>
+    <li><code>-lock-timeout=5m</code>: wait for a lock instead of failing at once, for when a plan and an apply overlap.</li>
+    <li><strong>Concurrency groups</strong>: <code>concurrency: { group: apply-dev, cancel-in-progress: false }</code> queues a second apply behind the first and never cancels one half-way. The teardown shares the group, so it can't destroy during a deploy. Plans on the same pull request do cancel each other: only the newest matters.</li>
+    <li><strong>The plan/apply gap.</strong> The plan on the pull request and the apply after merge are separate runs. If <code>main</code> moved in between, or someone changed something in AWS, the apply can differ from what was reviewed. The strict fix is to save the plan file as a build artifact and apply exactly that file. Plan files are tied to the state they were made against, so it fails safely if anything moved. This project accepts the gap and records it in ADR 5; know both options.</li>
+    <li><strong>Plans run code.</strong> A plan executes providers and data sources from the pull request's code; an <code>external</code> data source runs any program. So a malicious pull request can do anything the plan role can. That's why the plan role is read-only, why fork pull requests get no token, and why you should never use the <code>pull_request_target</code> trigger to plan untrusted code with credentials.</li>
+  </ul>
+
+  <h2>5. Linting: tflint</h2>
+  <p><strong>tflint</strong> catches what <code>validate</code> can't. Its core rules flag unused variables and data sources, variables without types, deprecated syntax. Its AWS ruleset flags values that can't exist, such as a mistyped instance type or an invalid Fargate CPU size. It runs in the checks job with the repo's <code>.tflint.hcl</code>, and <code>call_module_type = "local"</code> makes it follow calls into <code>modules/</code>.</p>
+
+  <h2>6. Going public</h2>
+  <p>Up to now the repo has been private. Before flipping it, look for anything that shouldn't be there <em>in the whole history</em>, because a secret removed in a later commit is still in the earlier one:</p>
+<pre><code>gitleaks git --redact -v .          <span class="c"># every commit, not just the working tree</span>
+git log --all -p | grep -E '[0-9]{12}' | head          <span class="c"># 12-digit numbers: account IDs?</span>
+git log --all --name-only | grep -E 'tfvars$|tfstate|backend\.hcl$'</code></pre>
+  <p>If something turns up, a new commit isn't enough: rewrite the history (<code>git filter-repo</code>), and if it was a real credential, revoke it first, since anything that was ever pushed may already be copied.</p>
+  <p>Logs matter too. In a public repo, anyone can read Actions logs and job summaries. Your AWS account ID isn't a secret in AWS's model (it appears in every ARN you share), but there's no reason to publish it. The workflows set <code>mask-aws-account-id: true</code> on the credentials step, and the plan summary replaces the ID with <code>&lt;account&gt;</code>, because ARNs and the ECR URL in a plan contain it.</p>
+  <p>One more public-repo detail: GitHub disables scheduled workflows in a public repository after 60 days with no activity. If the nightly teardown ever stops, that's why, and a forgotten environment starts costing money again. The budget alert from Unit 2 is your backstop.</p>
+
+  <div class="callout team">
+    <strong>What they mean when they say…</strong>
+    <dl>
+      <dt>No static keys in CI.</dt>
+      <dd>OIDC federation to short-lived role credentials; no access keys stored as secrets.</dd>
+      <dt>Scope the trust policy.</dt>
+      <dd>Exact <code>sub</code> and <code>aud</code> conditions, so only this repo's approved jobs can assume the role.</dd>
+      <dt>Plan on PR, apply on merge.</dt>
+      <dd>The standard GitOps flow for Terraform. Ask how they handle the gap between the two.</dd>
+      <dt>Who can approve prod?</dt>
+      <dd>Required reviewers on the prod environment, often a different person from the author.</dd>
+      <dt>A PR can exfiltrate through the plan.</dt>
+      <dd>Plans run code; the plan role must hold nothing worth stealing and must not be able to write.</dd>
+      <dt>Scan the history, not the tree.</dt>
+      <dd>Deleted secrets live on in old commits.</dd>
+    </dl>
+  </div>
+
+  <h2>Summary</h2>
+  <ul>
+    <li>Pull requests: checks and read-only plans. Merge: build once, apply dev, smoke test, approval, apply prod with the same tag. Nightly teardown.</li>
+    <li>OIDC: the job exchanges a GitHub-signed token with STS (<code>AssumeRoleWithWebIdentity</code>) for credentials valid under an hour. Trust exact <code>sub</code> values.</li>
+    <li>Plan role read-only (plus the lock); apply roles per environment, trusted through GitHub environments with branch rules and reviewers.</li>
+    <li>Pipeline hygiene: no prompts, lock timeouts, concurrency groups that never cancel applies, and awareness of the plan/apply gap and of code in plans.</li>
+    <li>Before going public: gitleaks over full history, no tfvars or state ever committed, account ID masked in logs.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="../unit-09-environments/project.html">← Unit 9</a>
+    <a class="btn" href="quiz.html">Quiz →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>trackLesson(10)</script>
+</body>
+</html>

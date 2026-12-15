@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Glossary · Terraform PRO</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body class="say-hear">
+<header class="top"></header>
+<main>
+  <h1>Glossary</h1>
+  <p class="subtitle">Every Terraform, AWS and SRE term in the course, in plain words, with how you'll hear it at work or in an interview and the unit that explains it.</p>
+  <div class="search-wrap"><input class="search" id="q" type="search" placeholder="Filter… (e.g. state, OIDC, burn rate)" aria-label="Filter terms" autofocus></div>
+  <div id="terms"></div>
+</main>
+<script>
+  // [term, unit, plain meaning, how you'll hear it]
+  const terms = [
+    // Unit 1
+    ["infrastructure as code (IaC)", 1, "Defining infrastructure in files kept in version control, so changes are reviewed, repeatable and recorded in history.", "\"Is the network in IaC, or was it built by hand?\""],
+    ["click-ops", 1, "Changing infrastructure by hand in a web console. Unreviewed, unrepeatable, and a common cause of drift.", "\"Someone click-opsed the security group.\""],
+    ["drift", 1, "When real infrastructure no longer matches the code and state, usually because of a hand change. Terraform finds it at the next plan.", "\"The plan shows drift on the load balancer.\""],
+    ["declarative vs imperative", 1, "Declarative: describe the result you want and let the tool find the steps (Terraform). Imperative: write the steps yourself (a script).", "\"Terraform is declarative; you don't say create-then-attach.\""],
+    ["idempotent", 1, "Running it again with the same input changes nothing. A second terraform apply with unchanged code has an empty plan.", "\"Is the bootstrap script idempotent?\""],
+    ["configuration", 1, "The .tf files in one folder: what you want to exist.", "\"Fix it in the configuration, not in the console.\""],
+    ["state", 1, "Terraform's record of the objects it manages and their real IDs, kept in a JSON file (terraform.tfstate). Unit 5.", "\"It's not in state, so Terraform doesn't know it exists.\""],
+    ["plan", 1, "The list of actions (create, update, replace, destroy) that would make real infrastructure match the configuration. Changes nothing.", "\"Post the plan in the PR.\""],
+    ["apply", 1, "Carrying out a plan: calling the cloud APIs and recording the results in state.", "\"Apply only from CI.\""],
+    ["provider", 1, "A plugin that turns Terraform resources into API calls for one platform (AWS, GitHub, Grafana...). Downloaded by terraform init.", "\"That's a provider bug, not Terraform.\""],
+    ["HCL", 1, "HashiCorp Configuration Language, the syntax of .tf files: blocks, arguments and expressions.", "\"It's just HCL, not a real programming language.\""],
+    ["Terraform Registry", 1, "registry.terraform.io: where providers and public modules are published, with their documentation.", "\"Check the registry docs for that argument.\""],
+    ["CloudFormation", 1, "AWS's own declarative IaC service. AWS keeps the state (a stack) and rolls back failed updates.", "\"Why Terraform over CloudFormation?\""],
+    ["AWS CDK", 1, "Cloud Development Kit: infrastructure written in TypeScript, Python, Go or Java, compiled to CloudFormation.", "\"The other team uses CDK.\""],
+    ["Pulumi", 1, "Infrastructure as code in general-purpose languages, multi-cloud, with its own engine and state.", "\"Pulumi lets you write it in Go.\""],
+    ["OpenTofu", 1, "An open-source fork of Terraform made in 2023 after HashiCorp moved Terraform to the Business Source License. Run by the Linux Foundation.", "\"We moved to OpenTofu for licensing reasons.\""],
+    ["BSL (Business Source License)", 1, "The licence Terraform has used since version 1.6. Free for managing your own infrastructure; forbids building a competing product.", "\"Legal asked whether the BSL affects us.\""],
+    ["HCP Terraform", 1, "HashiCorp's hosted service (formerly Terraform Cloud) that stores state and runs plans and applies.", "\"We run applies in HCP Terraform, not on laptops.\""],
+    ["ADR (architecture decision record)", 1, "A short file in the repo recording one decision: context, decision, consequences. Superseded, never edited.", "\"Is there an ADR for why there's no NAT gateway?\""],
+    ["AWS console", 1, "The AWS web interface. Fine for looking; changes made there cause drift.", "\"Read-only in the console, please.\""],
+    ["immutable infrastructure", 1, "Changing things by replacing them (new image, new task) instead of editing them in place.", "\"We don't patch tasks; we roll new ones.\""],
+    // Unit 2
+    ["AWS account", 2, "A container for resources and a unit of billing, identified by a 12-digit account ID.", "\"Prod runs in its own account.\""],
+    ["root user", 2, "The email login an AWS account was created with. Can do everything and can't be restricted by IAM. MFA on, no access keys, used almost never.", "\"Nobody uses root.\""],
+    ["AWS Organizations", 2, "Groups many AWS accounts under one management account, with shared billing and guard-rail policies.", "\"Each team gets an account in the organization.\""],
+    ["IAM", 2, "Identity and Access Management: decides which principal may call which AWS action on which resource.", "\"Is that an IAM problem? Check the error message for the action.\""],
+    ["principal", 2, "Whoever makes an AWS request: a user, a role session or an AWS service.", "\"Which principal is allowed to assume this role?\""],
+    ["IAM user", 2, "A long-lived identity with a password and/or access keys. Avoided for people and pipelines.", "\"We're removing all IAM users.\""],
+    ["access key", 2, "A long-lived key ID and secret for an IAM user. Works until deleted, so a leak is serious.", "\"A dev pushed an access key to GitHub.\""],
+    ["IAM role", 2, "An identity without its own credentials. Principals assume it and get temporary credentials from STS.", "\"The task assumes its role; no keys in the container.\""],
+    ["STS", 2, "Security Token Service: issues the temporary credentials returned when a role is assumed.", "\"STS returned AccessDenied on AssumeRole: check the trust policy.\""],
+    ["IAM policy", 2, "A JSON document of statements: Effect (Allow or Deny), Action, Resource, optional Condition.", "\"Scope that policy to the one bucket.\""],
+    ["trust policy", 2, "The policy on a role that says who may assume it.", "\"The trust policy only allows our repo's main branch.\""],
+    ["identity-based vs resource-based policy", 2, "Identity-based: attached to a user or role. Resource-based: attached to a resource such as a bucket or a role's trust.", "\"Cross-account access needs the bucket policy too.\""],
+    ["explicit deny", 2, "A Deny statement. Beats any number of Allows. Requests with no Allow are denied by default.", "\"Add an explicit deny so nobody can delete the logs.\""],
+    ["ARN", 2, "Amazon Resource Name: arn:partition:service:region:account:resource. The full name of anything in AWS.", "\"Paste the role ARN into the workflow variable.\""],
+    ["IAM Identity Center", 2, "AWS's single sign-on (formerly AWS SSO): users with MFA get expiring role credentials through permission sets.", "\"Log in with aws sso login, not keys.\""],
+    ["permission set", 2, "In Identity Center, a named set of policies that becomes a role in each account it is assigned to.", "\"Give contractors the read-only permission set.\""],
+    ["MFA", 2, "Multi-factor authentication: a second proof besides the password, such as a passkey or a code app.", "\"MFA is mandatory for console access.\""],
+    ["region", 2, "A separate geographic AWS location with its own copy of most services, such as ap-southeast-1 (Singapore).", "\"Which region is prod in?\""],
+    ["availability zone (AZ)", 2, "One of several separate data centres in a region, with independent power and networking.", "\"Run at least two tasks across two AZs.\""],
+    ["AWS Budgets", 2, "Compares actual and forecast cost against a limit and alerts by email. Doesn't stop spending.", "\"The budget alert fired: something's left running.\""],
+    ["least privilege", 2, "Giving an identity only the permissions it needs, on only the resources it needs.", "\"That CI role isn't least privilege; it's admin.\""],
+    // Unit 3
+    ["root module", 3, "The folder you run terraform in. All its .tf files are read together.", "\"envs/dev is a root module with its own state.\""],
+    ["resource", 3, "A block declaring one infrastructure object Terraform creates and manages: resource \"type\" \"name\" { ... }.", "\"Is that a resource or a data source?\""],
+    ["resource address", 3, "Type and local name, such as aws_ecr_repository.app (or module.service.aws_lb.main inside a module). How state and commands refer to a resource.", "\"terraform state show the address of the bucket.\""],
+    ["argument vs attribute", 3, "Arguments are what you set in a block. Attributes are what you can read back, including values AWS assigns such as ARNs and IDs.", "\"repository_url is an attribute; you can't set it.\""],
+    ["terraform init", 3, "Downloads providers and modules, sets up the backend, writes or checks the lock file.", "\"Did you re-run init after adding the module?\""],
+    ["terraform plan", 3, "Refreshes state from the APIs, compares with the configuration and prints the actions. -out saves them.", "\"Paste the plan output.\""],
+    ["terraform apply", 3, "Runs a plan after confirmation, or a saved plan file exactly.", "\"Apply the saved plan, not a new one.\""],
+    ["terraform destroy", 3, "Plans and performs the deletion of everything in state.", "\"Destroy the dev stack at the end of the day.\""],
+    ["terraform fmt / validate", 3, "fmt rewrites files in the standard style; validate checks syntax and names offline. Both run in CI.", "\"CI failed on fmt -check.\""],
+    ["update in place (~)", 3, "Plan action: change an argument on the existing object.", "\"Just a tag change, in place.\""],
+    ["replace (-/+)", 3, "Plan action: delete and re-create because a changed argument can't be modified. Marked 'forces replacement'.", "\"Wait, why is the database being replaced?\""],
+    ["known after apply", 3, "A value AWS decides at creation (ID, ARN, URL), unknown during plan.", "\"The plan can't show the rule; the SG ID is known after apply.\""],
+    ["dependency graph", 3, "The order Terraform derives from references between resources. Independent resources run in parallel.", "\"There's a cycle in the graph.\""],
+    ["implicit vs explicit dependency", 3, "Implicit: created by a reference. Explicit: depends_on, for a dependency with no reference.", "\"Avoid depends_on unless there's no reference to use.\""],
+    ["version constraint (~>)", 3, "The pessimistic operator: ~> 6.75 allows 6.75 up to but not 7.0.", "\"Pin the provider with ~> on the minor.\""],
+    ["dependency lock file", 3, ".terraform.lock.hcl: exact provider versions and package checksums. Committed to git.", "\"The lock file is missing the linux_amd64 hash.\""],
+    ["default_tags", 3, "AWS provider setting that adds the same tags to every resource that supports tags.", "\"Project and Environment come from default_tags.\""],
+    ["tags (AWS)", 3, "Key-value labels on AWS resources, used for cost reports, searches and IAM conditions.", "\"Filter the bill by the Project tag.\""],
+    ["local backend", 3, "The default: state in terraform.tfstate in the working folder. Fine for one person learning; wrong for teams.", "\"Someone applied with a local backend and the state is on their laptop.\""],
+    ["Amazon ECR", 3, "Elastic Container Registry: AWS's private Docker image registry. A repository holds the tags of one image.", "\"Push the image to ECR, then update the task definition.\""],
+    ["immutable tags", 3, "An ECR setting: once pushed, a tag can never point to another image. The tag then identifies exactly what ran.", "\"Tags are immutable, so use the commit SHA.\""],
+    ["TF_LOG", 3, "Environment variable that turns on Terraform's and the provider's debug logs, including raw API calls.", "\"Run it with TF_LOG=DEBUG and look at the failing request.\""],
+    // Unit 4
+    ["input variable", 4, "A typed input to a module, read as var.name. No default means required.", "\"Make the CIDR a variable with validation.\""],
+    ["variable precedence", 4, "Later sources win: default, TF_VAR_ environment variables, terraform.tfvars, *.auto.tfvars, then -var and -var-file.", "\"Why is CI using a different value? Check TF_VAR_.\""],
+    ["tfvars file", 4, "A file of variable values (name = value). Real ones are git-ignored; .example copies are committed.", "\"Put your email in terraform.tfvars, not in the code.\""],
+    ["validation block", 4, "A condition on a variable checked at plan time, with your own error message.", "\"Add validation so nobody passes a /28.\""],
+    ["custom condition", 4, "validation on variables, precondition and postcondition on resources and outputs, check blocks: assertions Terraform evaluates during plan or apply.", "\"A postcondition caught the wrong AMI.\""],
+    ["local value", 4, "A named expression in a locals block, read as local.name.", "\"Build the name once in a local.\""],
+    ["output value", 4, "A module's return value. Root outputs are printed after apply and read with terraform output.", "\"The Makefile reads the URL from an output.\""],
+    ["data source", 4, "A data block that reads something existing (account ID, zones, an image) without managing it.", "\"Use a data source for the AMI instead of hard-coding the ID.\""],
+    ["for expression", 4, "Builds a list or map from another collection: [for x in xs : f(x)] or { for k, v in m : k => v }.", "\"Turn the subnet map into a list with a for expression.\""],
+    ["splat", 4, "list[*].attr: the attribute of every element.", "\"values(aws_subnet.public)[*].id\""],
+    ["cidrsubnet", 4, "Function that carves a numbered sub-range out of a CIDR block: cidrsubnet(\"10.20.0.0/16\", 8, 1) is 10.20.1.0/24.", "\"Compute the subnets with cidrsubnet, don't type them.\""],
+    ["count", 4, "Meta-argument creating N instances addressed by position [0], [1]... Removing an item shifts the rest.", "\"count is fine for 0 or 1.\""],
+    ["for_each", 4, "Meta-argument creating one instance per map key or set element, addressed by key. Keys must be known at plan time.", "\"Key the subnets by AZ with for_each.\""],
+    ["dynamic block", 4, "Generates repeated nested blocks from a collection.", "\"A dynamic block for the optional statement.\""],
+    ["provider alias", 4, "A second configuration of the same provider (another region or account), chosen per resource with provider = aws.alias.", "\"The certificate uses the us_east_1 alias.\""],
+    ["sensitive", 4, "Marks a variable or output so its value is hidden in plan and output. It is still stored in state in plain text.", "\"Sensitive isn't encryption.\""],
+    ["terraform console", 4, "An interactive prompt that evaluates expressions against the configuration and state.", "\"Try the for expression in console first.\""],
+    // Unit 5
+    ["backend", 5, "Where Terraform stores state and how it locks it: local, S3, HCP Terraform and others. Configured in the terraform block.", "\"Which backend does this repo use?\""],
+    ["S3", 5, "Simple Storage Service: AWS's object store. Buckets hold objects addressed by keys that look like file paths. Bucket names are global.", "\"The state lives in an S3 bucket with versioning on.\""],
+    ["S3 backend", 5, "Stores each root module's state as an object in an S3 bucket, at its own key, with optional native locking.", "\"Every root module gets its own key in the state bucket.\""],
+    ["partial backend configuration", 5, "Leaving backend settings out of the block and passing them to init with -backend-config, because backend blocks can't use variables.", "\"The bucket name comes from backend.hcl.\""],
+    ["state locking", 5, "Only one operation that writes state may run at a time. With the S3 backend and use_lockfile, a .tflock object holds the lock.", "\"Error acquiring the state lock: someone's applying.\""],
+    ["force-unlock", 5, "terraform force-unlock LOCK_ID: removes a stale lock. Only safe when the holder has stopped.", "\"The runner died; force-unlock it.\""],
+    ["DynamoDB locking", 5, "The older S3 backend locking method using a DynamoDB table. Deprecated since native S3 locking in Terraform 1.10.", "\"We still have the old dynamodb_table setting.\""],
+    ["serial and lineage", 5, "serial counts writes to a state; lineage identifies one state's history. They stop an older or unrelated state overwriting a newer one.", "\"The pushed state had a lower serial and was rejected.\""],
+    ["bucket versioning", 5, "S3 keeps every previous version of an object. For state, a way to roll back a bad write.", "\"Restore the state object from the previous version.\""],
+    ["prevent_destroy", 5, "A lifecycle setting that makes any plan destroying the resource fail.", "\"The state bucket and the database have prevent_destroy.\""],
+    ["migrate-state", 5, "terraform init -migrate-state: copies existing state to a newly configured backend.", "\"Migrate the local state into S3.\""],
+    ["import block", 5, "Code that tells Terraform an existing object belongs to a resource address, by ID. Applied through a normal plan.", "\"Add an import block for the hand-made budget.\""],
+    ["generate-config-out", 5, "terraform plan -generate-config-out=file.tf writes draft resource blocks for import blocks that have none.", "\"Generate the config, then trim it.\""],
+    ["moved block", 5, "Code saying a resource's address changed, so Terraform moves it in state instead of destroying and re-creating.", "\"Add moved blocks for the module refactor.\""],
+    ["removed block", 5, "Code that removes a resource from state, optionally without destroying it (destroy = false).", "\"Hand the bucket over with a removed block.\""],
+    ["refresh-only", 5, "plan -refresh-only shows drift without proposing changes; apply -refresh-only accepts real values into state.", "\"Do a refresh-only apply to accept the hotfix.\""],
+    ["-replace", 5, "apply -replace=ADDRESS forces one resource to be re-created. Replaced terraform taint.", "\"The task is wedged; replace it.\""],
+    ["terraform_remote_state", 5, "A data source that reads another configuration's outputs from its state. Needs read access to that whole state.", "\"Avoid remote_state; look the VPC up by tag instead.\""],
+    // Unit 6
+    ["VPC", 6, "Virtual Private Cloud: your private network in one region, with an IPv4 range you choose.", "\"Which VPC is the database in?\""],
+    ["subnet", 6, "A slice of a VPC's range in exactly one AZ. AWS reserves five addresses in each.", "\"Put the tasks in the private subnets.\""],
+    ["route table", 6, "Routes for the subnets associated with it, always including a local route for the VPC's range.", "\"Check the route table has a default route.\""],
+    ["internet gateway", 6, "A VPC's free, managed door to the internet. A subnet routing 0.0.0.0/0 to it is a public subnet.", "\"No IGW, no internet.\""],
+    ["public / private subnet", 6, "Public: the route table sends 0.0.0.0/0 to an internet gateway. Private: it doesn't.", "\"Is that in a public subnet?\""],
+    ["security group", 6, "A stateful allow-only firewall on a network interface. Rules can refer to other security groups.", "\"Allow 8080 from the ALB's SG only.\""],
+    ["default security group", 6, "Created with every VPC, allowing all traffic between members. Managed and emptied here.", "\"Something landed in the default SG.\""],
+    ["network ACL", 6, "A stateless subnet-level firewall with allow and deny rules. Left at its allow-all default here.", "\"Is a NACL blocking the return traffic?\""],
+    ["NAT gateway", 6, "Managed outbound address translation for private subnets. Billed per hour and per GB.", "\"NAT data charges are half our network bill.\""],
+    ["VPC endpoint", 6, "A private connection from a VPC to an AWS service without the internet. Gateway endpoints (S3, DynamoDB) are free; interface endpoints are billed hourly.", "\"Add an S3 gateway endpoint to cut NAT costs.\""],
+    ["public IPv4 address", 6, "An internet-routable address. AWS bills each one per hour.", "\"Each task has a public IP, a few cents a day.\""],
+    ["ADR", 6, "Architecture decision record: a short file stating a decision, its context and its consequences.", "\"Is there an ADR for that?\""],
+    // Unit 7
+    ["Amazon ECS", 7, "Elastic Container Service: AWS's container orchestrator.", "\"It runs on ECS, not Kubernetes.\""],
+    ["ECS cluster", 7, "A named grouping of ECS services and tasks. With Fargate, just a namespace.", "\"Which cluster is the service in?\""],
+    ["task definition", 7, "A versioned spec for a task: containers, image, CPU, memory, ports, environment, logging, roles. Every change is a new revision.", "\"Roll back to revision 41.\""],
+    ["ECS task", 7, "A running copy of a task definition.", "\"The task stopped with exit code 1.\""],
+    ["ECS service", 7, "Keeps N tasks running, replaces failed ones, registers them with a load balancer and rolls out new revisions.", "\"Scale the service to 4.\""],
+    ["Fargate", 7, "The ECS launch type where AWS runs tasks on capacity you don't manage; billed per second of CPU and memory.", "\"No servers to patch: it's Fargate.\""],
+    ["awsvpc network mode", 7, "Each task gets its own network interface, private IP and security groups in your subnet.", "\"Target type ip, because it's awsvpc.\""],
+    ["Graviton", 7, "AWS's ARM CPUs. ARM64 Fargate is cheaper per hour than x86.", "\"Build for arm64, we're on Graviton.\""],
+    ["execution role", 7, "The role ECS uses to pull the image, write logs and fetch secrets for a task.", "\"CannotPullContainerError: check the execution role.\""],
+    ["task role", 7, "The role the code inside the container uses to call AWS APIs.", "\"Give the task role s3:GetObject on that bucket.\""],
+    ["confused deputy", 7, "A service being tricked into using its permissions for someone else. Prevented with conditions like aws:SourceAccount.", "\"Add a SourceAccount condition to the trust policy.\""],
+    ["Application Load Balancer (ALB)", 7, "AWS's managed HTTP (layer 7) load balancer, with nodes in each subnet and one DNS name.", "\"The ALB returns 503: no healthy targets.\""],
+    ["target group", 7, "A set of targets (here, task IPs) behind a load balancer, with a health check.", "\"Targets are unhealthy in the target group.\""],
+    ["listener", 7, "A port and protocol on a load balancer, with rules or a default action such as forward.", "\"Add a 443 listener and redirect 80.\""],
+    ["health check", 7, "Periodic requests from the load balancer to each target; only healthy targets get traffic.", "\"The health check path returns 404.\""],
+    ["deregistration delay", 7, "How long a target being removed keeps getting in-flight requests. Default 300 seconds.", "\"Deploys take 5 minutes: lower the deregistration delay.\""],
+    ["ACM", 7, "AWS Certificate Manager: free public TLS certificates for domains you control.", "\"The ACM cert is still pending validation.\""],
+    ["Route 53", 7, "AWS's DNS service. A hosted zone holds a domain's records.", "\"Create the record in the Route 53 zone.\""],
+    ["CloudWatch Logs", 7, "AWS's log store. Log groups (per app) hold log streams (per task) with a retention setting.", "\"Tail the log group.\""],
+    ["rolling update", 7, "ECS's default deploy: start new tasks, wait until healthy, stop old ones.", "\"It's a rolling deploy, so there's no downtime.\""],
+    ["deployment circuit breaker", 7, "ECS stops a deploy whose tasks keep failing and, with rollback, restores the last working revision.", "\"The circuit breaker rolled it back.\""],
+    ["wait_for_steady_state", 7, "AWS provider argument making apply wait until an ECS deployment finishes, and fail if it doesn't.", "\"Without it, apply goes green on a broken deploy.\""],
+    ["-target", 7, "Plan or apply only some resources and their dependencies. For exceptions and recovery, not routine use.", "\"Don't -target in prod.\""],
+    // Unit 8
+    ["child module", 8, "A module called from another with a module block. Inputs are its variables, outputs are all the caller sees.", "\"The service is a child module.\""],
+    ["module source", 8, "Where a module's code comes from: a local path, the Terraform Registry (with version), or git (with ?ref=).", "\"Pin the module source to a tag.\""],
+    ["no-op refactor", 8, "A code change whose plan has only moves: 0 to add, change or destroy.", "\"Prove the refactor is a no-op.\""],
+    ["terraform test", 8, "Runs .tftest.hcl files: run blocks that plan or apply a module and check assertions.", "\"Add a test for the validation.\""],
+    ["run block", 8, "One test case in a .tftest.hcl file: command, variables, assert blocks, expect_failures.", "\"The second run block fails.\""],
+    ["expect_failures", 8, "In a run block: the run passes only if the listed checkable object (such as a variable validation) fails.", "\"Test the bad input with expect_failures.\""],
+    ["mock provider", 8, "A fake provider in tests that invents computed values; no credentials, nothing created. Terraform 1.7+.", "\"The unit tests use a mock AWS provider.\""],
+    // Unit 9
+    ["environment", 9, "A separate copy of the system (dev, prod) with its own state and settings.", "\"Did it pass in dev?\""],
+    ["CLI workspace", 9, "Several states for one configuration folder, selected with terraform workspace select. Read in code as terraform.workspace.", "\"Which workspace are you in?\""],
+    ["Terragrunt", 9, "A wrapper tool that generates repeated backend and provider configuration across many root folders.", "\"We use Terragrunt to keep 40 roots DRY.\""],
+    ["build once, promote", 9, "Build an artifact once and deploy the same artifact to each environment in turn.", "\"Don't rebuild for prod; promote.\""],
+    ["image digest", 9, "The sha256 hash identifying an image's exact content. A tag points to a digest.", "\"Compare the digests, not the tags.\""],
+    // Unit 10
+    ["OIDC", 10, "OpenID Connect: an identity layer on OAuth 2.0. GitHub issues signed tokens about a job; AWS can trust them in place of stored keys.", "\"CI authenticates to AWS with OIDC, no keys.\""],
+    ["JWT", 10, "JSON Web Token: a signed set of claims. GitHub's OIDC token is one.", "\"Decode the JWT and check the sub claim.\""],
+    ["IAM OIDC identity provider", 10, "An IAM resource telling AWS to trust tokens from an issuer such as token.actions.githubusercontent.com.", "\"The OIDC provider exists once per account.\""],
+    ["AssumeRoleWithWebIdentity", 10, "The STS call that exchanges an OIDC token for temporary role credentials.", "\"Not authorized to perform sts:AssumeRoleWithWebIdentity: check the sub.\""],
+    ["sub claim", 10, "The token field naming what the job is, such as repo:OWNER/REPO:environment:prod. Trust policies match it exactly.", "\"The trust policy pins the sub to the prod environment.\""],
+    ["GitHub environment", 10, "A named deployment target in a repo with protection rules: allowed branches, required reviewers.", "\"Prod needs a reviewer to approve.\""],
+    ["required reviewers", 10, "An environment rule that makes jobs wait for approval. On free plans, public repositories only.", "\"I'll approve the prod deploy.\""],
+    ["concurrency group", 10, "GitHub Actions setting that queues runs sharing a group, and optionally cancels older ones.", "\"Applies share a concurrency group and never cancel.\""],
+    ["plan/apply gap", 10, "The difference between the plan reviewed on a pull request and the apply run after merge.", "\"We apply the saved plan artifact to close the gap.\""],
+    ["tflint", 10, "A Terraform linter: unused declarations, missing types, and invalid provider-specific values.", "\"tflint says that instance type doesn't exist.\""],
+    ["gitleaks", 10, "A scanner for secrets in files and git history.", "\"Run gitleaks over the history before going public.\""],
+    ["Atlantis", 10, "A self-hosted bot that runs terraform plan on pull requests and apply on a comment.", "\"Comment atlantis apply after approval.\""],
+    // Unit 11
+    ["SLI", 11, "Service level indicator: a measured fraction of good events, such as successful requests over all requests.", "\"What's the SLI for checkout?\""],
+    ["SLO", 11, "Service level objective: a target for an SLI over a window, such as 99.5% over 30 days.", "\"We're within SLO.\""],
+    ["SLA", 11, "Service level agreement: a contract with consequences if a target is missed. Looser than the internal SLO.", "\"The SLA is 99.9%, so our SLO is tighter.\""],
+    ["error budget", 11, "1 minus the SLO: the failure allowed in the window.", "\"We've spent 80% of the error budget.\""],
+    ["burn rate", 11, "How fast the error budget is being spent, relative to spending it exactly over the SLO window. Error ratio divided by the budget.", "\"Burning at 14x: page.\""],
+    ["multiwindow, multi-burn-rate alert", 11, "Alerting from the SRE Workbook: each alert needs a long and a short window over the same burn-rate threshold.", "\"Both windows have to agree before it pages.\""],
+    ["CloudWatch metric", 11, "A time series identified by namespace, name and dimensions.", "\"Graph the RequestCount metric for the ALB.\""],
+    ["dimension", 11, "A key-value pair identifying which resource a metric is about, such as LoadBalancer.", "\"Wrong dimension, so the alarm has no data.\""],
+    ["CloudWatch alarm", 11, "Watches a metric or expression; states OK, ALARM, INSUFFICIENT_DATA; runs actions on change. Evaluated every minute for periods of a minute or more.", "\"The alarm is stuck in INSUFFICIENT_DATA.\""],
+    ["metric math", 11, "Expressions over several metrics, such as an error ratio, usable in alarms and graphs.", "\"Alarm on the metric math ratio, not the raw count.\""],
+    ["composite alarm", 11, "An alarm whose rule combines other alarms' states with AND, OR, NOT.", "\"Page on the composite, not the window alarms.\""],
+    ["treat_missing_data", 11, "What an alarm does when there's no data: breaching, notBreaching, ignore or missing.", "\"No requests should be notBreaching.\""],
+    ["SNS", 11, "Simple Notification Service: publish to a topic, deliver to subscriptions (email, HTTPS, chat).", "\"Alarms publish to the alerts topic.\""],
+    ["Logs Insights", 11, "CloudWatch's query language over log groups; queries can be saved.", "\"Run the 5xx query in Logs Insights.\""],
+    ["runbook", 11, "Written steps for responding to a specific alert.", "\"Is there a runbook for this page?\""],
+    ["game day", 11, "A planned exercise that injects a fault to test detection and response.", "\"The game day showed the alert takes 22 minutes.\""],
+    ["blameless postmortem", 11, "A write-up of an incident focused on what the system allowed, not on who made the mistake.", "\"Write it up blameless.\""],
+    // Unit 12
+    ["permissions boundary", 12, "A managed policy set on a role as a ceiling: effective permissions are the overlap of the role's policies and its boundary.", "\"CI can only create roles with the boundary attached.\""],
+    ["iam:PassRole", 12, "Permission to hand a role to an AWS service. Scope it to specific roles and services.", "\"Who can pass the admin role to Lambda?\""],
+    ["service-linked role", 12, "A role an AWS service creates in your account on first use, with permissions it defines.", "\"The ELB service-linked role doesn't exist yet.\""],
+    ["IAM Access Analyzer", 12, "AWS tool that, among other things, generates a policy from CloudTrail records of what a role actually did.", "\"Generate the policy from last week's activity.\""],
+    ["CloudTrail", 12, "AWS's log of API calls made in an account: who did what, when, from where.", "\"Check CloudTrail for who deleted it.\""],
+    ["SSM Parameter Store", 12, "Key-value parameters in AWS Systems Manager. SecureString parameters are encrypted with KMS. Standard parameters are free.", "\"The token's in Parameter Store under /slo-service/prod.\""],
+    ["AWS Secrets Manager", 12, "AWS's secrets service with rotation support; billed per secret per month.", "\"Database credentials live in Secrets Manager.\""],
+    ["HashiCorp Vault", 12, "A secrets management system, known for dynamic secrets: short-lived credentials created on request.", "\"The app gets database credentials from Vault.\""],
+    ["ephemeral resource", 12, "A Terraform block (1.10+) whose value exists only during a run and is never stored in the plan or state.", "\"Generate the password with an ephemeral resource.\""],
+    ["write-only argument", 12, "A resource argument (1.11+, names ending in _wo) sent to the API and never stored. A version argument triggers updates.", "\"Use value_wo so the secret isn't in state.\""],
+    ["AWS KMS", 12, "Key Management Service: holds encryption keys and encrypts data for other AWS services.", "\"Who can decrypt with that KMS key?\""],
+    ["AWS managed vs customer managed key", 12, "AWS managed keys (aws/s3...) are free with a fixed policy; customer managed keys cost monthly and have a policy you control.", "\"Do we need a CMK, or is the AWS managed key fine?\""],
+    ["S3 bucket key", 12, "An S3 setting that reduces calls to KMS for SSE-KMS buckets, cutting request costs.", "\"Turn on the bucket key.\""],
+    ["checkov", 12, "A policy-as-code scanner for infrastructure code. Findings can be skipped per resource with a reason.", "\"Checkov flags the open security group.\""],
+    ["policy as code", 12, "Rules about infrastructure checked automatically: checkov or trivy on code, Sentinel or OPA on plans.", "\"A Sentinel policy blocks public buckets.\""],
+    ["Sentinel", 12, "HashiCorp's policy-as-code language, used by HCP Terraform to check plans before apply.", "\"The run stopped at a Sentinel check.\""],
+    ["SHA pinning", 12, "Referencing a GitHub Action by full commit hash instead of a movable tag.", "\"Pin third-party actions to a SHA.\""],
+    ["Dependabot", 12, "GitHub's bot that opens pull requests to update dependencies, including action pins and Terraform providers.", "\"Dependabot bumped the AWS provider.\""],
+  ]
+  const mount = document.getElementById("terms")
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  const count = document.createElement("p")
+  count.className = "search-count"
+  count.setAttribute("aria-live", "polite")
+  document.querySelector(".search-wrap").appendChild(count)
+  const unitLink = (n) => {
+    const u = typeof UNITS !== "undefined" && UNITS.find((x) => x.n === n)
+    return u ? `${u.dir}/lesson.html` : "index.html"
+  }
+  function render(filter) {
+    const f = filter.trim().toLowerCase()
+    const hits = terms.filter((t) => !f || t.join(" ").toLowerCase().includes(f))
+    count.textContent = f ? `${hits.length} of ${terms.length} terms` : `${terms.length} terms`
+    mount.innerHTML = hits
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([term, unit, plain, say]) => `
+        <div class="term">
+          <h3>${esc(term)}<a class="tag" href="${unitLink(unit)}">Unit ${unit}</a></h3>
+          <p>${esc(plain)}</p>
+          <p class="say">${esc(say)}</p>
+        </div>`)
+      .join("") || `<p class="subtitle">No match. Try a shorter word.</p>`
+  }
+  document.getElementById("q").addEventListener("input", (e) => render(e.target.value))
+  document.addEventListener("DOMContentLoaded", () => render(""))
+</script>
+<script src="assets/units.js"></script>
+<script src="assets/course.js"></script>
+</body>
+</html>

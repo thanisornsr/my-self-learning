@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 2 · An AWS account, done safely</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html" target="_blank">IAM policy evaluation ↗</a>
+  <a href="https://docs.aws.amazon.com/singlesignon/latest/userguide/what-is.html" target="_blank">IAM Identity Center ↗</a>
+  <a href="https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html" target="_blank">AWS Budgets ↗</a>
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs#authentication-and-configuration" target="_blank">Provider authentication ↗</a>
+</header>
+<main>
+  <h1>Unit 2 · An AWS account, done safely</h1>
+  <p class="subtitle">Before Terraform touches anything, the account needs three things: a locked-away root user, a way for you to log in with credentials that expire, and an alarm that tells you when money is being spent. This unit also gives you the IAM model, because every later unit writes IAM policy, and Unit 12 is mostly IAM.</p>
+
+  <div class="objectives">
+    <strong>By the end of this unit you can:</strong>
+    <ul>
+      <li>Say what an AWS account, the root user, an IAM role and a policy are, and why you never use the root user day to day.</li>
+      <li>Read an IAM policy and work out whether a request is allowed: default deny, explicit allow, explicit deny wins.</li>
+      <li>Log in to the AWS CLI through IAM Identity Center with credentials that expire, and know how Terraform finds them.</li>
+      <li>Explain regions and availability zones, and why this course uses <code>ap-southeast-1</code>.</li>
+      <li>Create a cost budget with email alerts from the CLI.</li>
+    </ul>
+  </div>
+
+  <h2>1. The account and its root user</h2>
+  <p>An <strong>AWS account</strong> is a container for resources and a unit of billing. Everything you create lives in exactly one account, and its bill goes to that account. Companies run dozens or hundreds of accounts (one per team and environment is common) and group them with <strong>AWS Organizations</strong>. You'll use one.</p>
+  <p>Each account is identified by a 12-digit <strong>account ID</strong>. AWS says account IDs are not secret, but they appear in every resource name (an ARN, below), and a public repo full of them makes your account an easier target. This course keeps them out of git: Terraform looks the ID up at runtime instead.</p>
+  <p>When you sign up you get the <strong>root user</strong>: the email address and password you signed up with. It can do everything, including closing the account, and IAM policies can't restrict it. Use it for the few tasks only root can do (the first setup, some billing settings, closing the account), protect it with MFA, and never create access keys for it.</p>
+
+  <h2>2. IAM in one page</h2>
+  <p><strong>IAM</strong> (Identity and Access Management) decides who can do what in an account. Every AWS API call, whether from the console, the CLI or Terraform, is checked by IAM.</p>
+  <table>
+    <tr><th>Term</th><th>What it is</th></tr>
+    <tr><td><strong>Principal</strong></td><td>Who is making the request: a user, a role session, or an AWS service.</td></tr>
+    <tr><td><strong>IAM user</strong></td><td>A long-lived identity with a password and/or <em>access keys</em> (a key ID and secret that never expire). Avoid them for people; Identity Center replaces them.</td></tr>
+    <tr><td><strong>IAM role</strong></td><td>An identity with no password or keys of its own. A principal <em>assumes</em> it and gets temporary credentials from <strong>STS</strong> (Security Token Service) that expire, usually within an hour. Your CLI login, ECS tasks and GitHub Actions all use roles.</td></tr>
+    <tr><td><strong>Policy</strong></td><td>A JSON document of statements saying which <em>actions</em> are allowed or denied on which <em>resources</em>, optionally under <em>conditions</em>.</td></tr>
+    <tr><td><strong>Trust policy</strong></td><td>The policy on a role that says who may assume it. Unit 7 writes one for ECS tasks; Unit 10 writes one for GitHub.</td></tr>
+    <tr><td><strong>ARN</strong></td><td>Amazon Resource Name, a resource's full name: <code>arn:aws:iam::123456789012:role/slo-service-dev-task</code>. Partition, service, region (empty for global services like IAM), account, resource.</td></tr>
+  </table>
+  <p>A policy statement looks like this:</p>
+<pre><code>{
+  <span class="s">"Effect"</span>: <span class="s">"Allow"</span>,
+  <span class="s">"Action"</span>: [<span class="s">"logs:CreateLogStream"</span>, <span class="s">"logs:PutLogEvents"</span>],
+  <span class="s">"Resource"</span>: <span class="s">"arn:aws:logs:ap-southeast-1:123456789012:log-group:/ecs/slo-service-dev:*"</span>,
+  <span class="s">"Condition"</span>: { <span class="s">"StringEquals"</span>: { <span class="s">"aws:RequestedRegion"</span>: <span class="s">"ap-southeast-1"</span> } }
+}</code></pre>
+  <p>The evaluation rules, simplified to what this course needs:</p>
+  <ol>
+    <li><strong>Default deny.</strong> If nothing allows a request, it's denied.</li>
+    <li><strong>An explicit Allow</strong> in any policy that applies makes it allowed…</li>
+    <li>…<strong>unless an explicit Deny</strong> anywhere applies. Deny always wins.</li>
+    <li>A <strong>permissions boundary</strong>, if the role has one, is a ceiling: only what both the role's policies and the boundary allow is allowed. Unit 12 uses one.</li>
+  </ol>
+  <p><strong>Identity-based policies</strong> are attached to a user or role ("this role may read that bucket"). <strong>Resource-based policies</strong> are attached to a resource ("this bucket may be read by that role"). S3 bucket policies (Unit 5) and role trust policies are resource-based.</p>
+  <div class="callout warn">
+    <strong>Least privilege, later</strong>
+    For this unit you'll give yourself <code>AdministratorAccess</code>. That's normal for one person learning in their own account. The pipeline you build in Unit 10 starts with broad permissions too, and Unit 12 cuts it down to exactly what the project needs. Write that down as a known gap now, so it doesn't stay forever.
+  </div>
+
+  <h2>3. Logging in without long-lived keys</h2>
+  <p>The old way was an IAM user with an access key in <code>~/.aws/credentials</code>. That key never expires. If it leaks (a laptop backup, a pasted terminal log, a committed file), it works until someone notices. Leaked keys are one of the most common ways AWS accounts get compromised.</p>
+  <p><strong>IAM Identity Center</strong> (formerly AWS SSO) is the replacement. You get a user with a password and MFA, and access to an account through a <strong>permission set</strong> (a set of policies, turned into a role in that account). The CLI logs in through a browser and receives role credentials that expire. Enabling Identity Center for an account also creates an AWS Organization with that account as its management account; that costs nothing.</p>
+<pre><code>aws configure sso                    <span class="c"># once: start URL, region, account, permission set → profile name</span>
+aws sso login --profile tf-labs     <span class="c"># each day: opens a browser</span>
+export AWS_PROFILE=tf-labs
+aws sts get-caller-identity          <span class="c"># who am I? account, role ARN</span></code></pre>
+  <p><strong>How Terraform finds credentials.</strong> The AWS provider uses the same lookup order as the AWS CLI and SDKs: environment variables (<code>AWS_ACCESS_KEY_ID</code> and friends), then the profile named by <code>AWS_PROFILE</code> in <code>~/.aws/config</code> (which covers your SSO login), then container and instance roles. So <code>export AWS_PROFILE=tf-labs</code> is all Terraform needs. Never put credentials in a <code>provider</code> block; the provider supports arguments for that, and they end up in git.</p>
+
+  <h2>4. Regions and availability zones</h2>
+  <p>A <strong>region</strong> is a separate geographic area with its own copy of most AWS services: <code>ap-southeast-1</code> is Singapore, <code>ap-southeast-7</code> is Thailand. Resources in one region don't see resources in another unless you connect them. A few services are <strong>global</strong>: IAM, Budgets and Organizations aren't tied to a region.</p>
+  <p>Each region has several <strong>availability zones</strong> (AZs): separate data centres with their own power and networking, close enough for fast links. <code>ap-southeast-1a</code> and <code>ap-southeast-1b</code> are two AZs. Spreading a service across two AZs is the standard way to survive one data centre failing, and an application load balancer requires it (Unit 6).</p>
+  <p>This course uses <strong>Singapore</strong>. It's near Bangkok, it has every service the project uses, and it's the region most examples and job postings in this part of the world assume. A newer region can lack services or features for a while after launch. Your code takes the region as a variable, so moving later is one line.</p>
+
+  <h2>5. Cost: alarm first</h2>
+  <p>AWS bills most things by the hour or by usage, with no spending cap. A forgotten load balancer costs money every hour until you delete it. Two habits keep this course under 10 US dollars a month:</p>
+  <ol>
+    <li><strong>A budget with email alerts</strong>, created before any resource. <strong>AWS Budgets</strong> compares actual and forecast spending with a limit and emails you at thresholds. It's an alarm, not a cap: AWS keeps billing after you cross it.</li>
+    <li><strong>Destroy at the end of every lab.</strong> From Unit 10, a nightly job does it for you as a backstop.</li>
+  </ol>
+  <p>You'll create the budget by hand with the AWS CLI, not with Terraform. It has to exist before Terraform does anything, and in Unit 5 you'll practise bringing a hand-made resource under Terraform with an <code>import</code> block. The name and settings here must match Unit 5's code exactly: name <code>monthly-budget</code>, 10 USD per month, an alert at 50% of actual spend and another at 100% of forecast spend.</p>
+  <p>Also check the <strong>AWS Free Tier</strong> page for the terms that apply to your account. AWS changed the free tier for accounts created from July 2025, and the details depend on when you signed up. This course's cost notes assume you pay normal prices.</p>
+
+  <div class="callout team">
+    <strong>What they mean when they say…</strong>
+    <dl>
+      <dt>Nobody uses root.</dt>
+      <dd>The root user has MFA, no access keys, and its password is in a safe. Daily work happens through roles.</dd>
+      <dt>No long-lived credentials.</dt>
+      <dd>No access keys for people or pipelines. Humans log in through SSO; machines assume roles through OIDC or instance roles. Credentials expire within hours.</dd>
+      <dt>Explicit deny wins.</dt>
+      <dd>A Deny anywhere beats any number of Allows. Used for guard rails such as "nobody may disable CloudTrail".</dd>
+      <dt>What's the blast radius of that role?</dt>
+      <dd>If these credentials leaked, what could an attacker do? Shrinking it is what least privilege means.</dd>
+      <dt>Is it multi-AZ?</dt>
+      <dd>Does it keep working if one availability zone fails? For this project: yes for the load balancer and prod's two tasks.</dd>
+      <dt>Put a budget on it.</dt>
+      <dd>An AWS Budgets alert, so overspending is noticed in hours, not at the end of the month.</dd>
+    </dl>
+  </div>
+
+  <h2>Summary</h2>
+  <ul>
+    <li>The root user gets MFA and is put away. You work through IAM Identity Center with credentials that expire.</li>
+    <li>IAM: default deny, explicit allow, explicit deny wins, boundaries are a ceiling. Roles give temporary credentials through STS; trust policies say who may assume them.</li>
+    <li>Terraform finds credentials the way the AWS CLI does; <code>AWS_PROFILE</code> is enough. Credentials never go in code.</li>
+    <li>Regions are separate copies of AWS; availability zones are separate data centres within a region. This course uses <code>ap-southeast-1</code> and two zones.</li>
+    <li>A budget alarm exists before any resource does. It warns; it doesn't stop spending.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="../unit-01-why-iac/project.html">← Unit 1</a>
+    <a class="btn" href="quiz.html">Quiz →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>trackLesson(2)</script>
+</body>
+</html>

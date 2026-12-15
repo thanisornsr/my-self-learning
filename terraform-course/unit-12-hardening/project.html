@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 12 · Project: Production-ready</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://www.checkov.io/2.Basics/Suppressing%20and%20Skipping%20Policies.html" target="_blank">checkov skips ↗</a>
+  <a href="https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference" target="_blank">Dependabot options ↗</a>
+  <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-policy-generation.html" target="_blank">Access Analyzer policy generation ↗</a>
+  <a href="https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/creating-diagrams" target="_blank">Mermaid on GitHub ↗</a>
+</header>
+<main>
+  <h1>Unit 12 · Project: Production-ready</h1>
+  <p class="subtitle">Narrow the deploy roles, add the admin token without putting it in state, encrypt, add the security job and Dependabot, and finish the README. Then present the project out loud.</p>
+
+  <div class="objectives">
+    <strong>Deliverables:</strong> <code>bootstrap/ci-permissions.tf</code> with the boundary and per-environment deploy policies; the service module with a scoped execution policy, the boundary on both roles, and the write-only admin token; <code>/admin/fault</code> in the app; KMS on the state bucket and registry; a <code>security</code> CI job; SHA-pinned actions; <code>.github/dependabot.yml</code>; ADR 0007; the final README.<br>
+    <strong>Compare with:</strong> <code>unit-12-hardening/solution/</code>, which is the finished repo.<br>
+    <strong>Time:</strong> about 6 hours, in two or three sittings. <strong>Cost:</strong> as before while environments run.
+  </div>
+
+  <h2>Lab</h2>
+  <div class="steps">
+    <div class="step">
+      <h3>Run the scanners and read the results</h3>
+<pre><code>pip install checkov            <span class="c"># or pipx / uv, in a virtual environment</span>
+checkov -d . --framework terraform --compact --quiet --skip-path '\.tftest\.hcl$'</code></pre>
+      <p>Sort the failures into three piles: fix now, accept with a reason, and "not applicable to this design". You'll fix some in the next steps. Keep the list.</p>
+    </div>
+    <div class="step">
+      <h3>The boundary and the deploy policies</h3>
+      <p>In <code>bootstrap/ci-permissions.tf</code>: the workload boundary policy, then a deploy policy per environment with <code>for_each</code> (lesson section 1). Use a <code>dynamic "statement"</code> to give only dev the push permissions. Attach each deploy policy to its apply role, and remove the <code>AdministratorAccess</code> attachments. Output the boundary ARN.</p>
+      <p>Don't apply yet: the roles the service module creates must carry the boundary first, or the next deploy will be refused.</p>
+    </div>
+    <div class="step">
+      <h3>The service module</h3>
+      <ul>
+        <li>New inputs: <code>ecr_repository_arn</code>, <code>permissions_boundary_arn</code>, <code>admin_token_version</code> (default 1).</li>
+        <li><code>permissions_boundary</code> on both roles.</li>
+        <li>Replace the managed execution policy with an inline one: ECR auth, pull from this repository, write to this log group, read this parameter.</li>
+        <li>The <code>random</code> provider in <code>required_providers</code>, an ephemeral <code>random_password</code>, and an <code>aws_ssm_parameter</code> with <code>value_wo</code> and <code>value_wo_version</code>.</li>
+        <li><code>secrets = [{ name = "ADMIN_TOKEN", valueFrom = &lt;parameter ARN&gt; }]</code> in the container definition, and an output with the parameter name.</li>
+      </ul>
+      <p>Update the tests: mock the <code>random</code> provider, and use <code>override_resource</code> to give the parameter an ARN at plan time. Add a test that <code>ADMIN_TOKEN</code> is in <code>secrets</code> and not in <code>environment</code>.</p>
+      <p>In both environments: pass the registry ARN from the data source, build the boundary ARN from the account ID, add <code>random</code> to <code>required_providers</code>, and re-run <code>terraform providers lock</code> for all four platforms.</p>
+    </div>
+    <div class="step">
+      <h3>The admin endpoint</h3>
+      <p>Copy <code>app/</code> from the solution, or write it yourself: <code>POST /admin/fault</code> with a JSON body <code>{"fail_rate": 0.2, "extra_latency_ms": 0}</code>, enabled only if <code>ADMIN_TOKEN</code> is set, checking <code>Authorization: Bearer &lt;token&gt;</code> with <code>crypto/subtle.ConstantTimeCompare</code>. Run <code>go test -race ./...</code>.</p>
+    </div>
+    <div class="step">
+      <h3>Encryption</h3>
+      <p>State bucket: SSE with <code>aws:kms</code> and <code>bucket_key_enabled = true</code>. Registry: <code>encryption_configuration { encryption_type = "KMS" }</code>. ECR can't change a repository's encryption after creation, so the registry change is a replacement: read the plan and find <code># forces replacement</code>. Destroying a repository that still holds images fails (this one has no <code>force_delete</code>, on purpose), and the environments can't start tasks while the images are gone. So, in order: run the teardown workflow, empty the repository, then apply bootstrap in the next step.</p>
+<pre><code>aws ecr list-images --repository-name slo-service --query 'imageIds[*]' --output json &gt; /tmp/ids.json
+aws ecr batch-delete-image --repository-name slo-service --image-ids file:///tmp/ids.json</code></pre>
+      <p>The images come back on the next merge: the pipeline builds the image for the commit if it isn't in the registry.</p>
+    </div>
+    <div class="step">
+      <h3>Apply in the right order</h3>
+<pre><code>terraform -chdir=bootstrap apply        <span class="c"># boundary, deploy policies, admin removed, KMS</span></code></pre>
+      <p>Then open a pull request with the module and environment changes. If a deploy fails with <code>AccessDenied</code>, the message names the action and resource: add it to the deploy policy in bootstrap, apply, re-run the job. Note each one; they go into ADR 7.</p>
+    </div>
+    <div class="step">
+      <h3>Read the token, and see who else can</h3>
+<pre><code>terraform -chdir=envs/dev state show module.service.aws_ssm_parameter.admin_token   <span class="c"># no value stored</span>
+TOKEN=$(aws ssm get-parameter --name /slo-service/dev/admin-token --with-decryption --query Parameter.Value --output text)
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -d '{"fail_rate":0.5}' $(make -s url)/admin/fault
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -d '{}' $(make -s url)/admin/fault   <span class="c"># 401</span></code></pre>
+      <p>Then think through who can run that <code>get-parameter</code>: anyone with your SSO admin access, the execution role, and the plan role (<code>ReadOnlyAccess</code>). Write that down in the README's security notes. Rotate: add <code>admin_token_version = 2</code> to dev's <code>module "service"</code> call, deploy, and check the old token now gets 401. (The module's default is 1; the environments don't set it until the first rotation.)</p>
+    </div>
+    <div class="step">
+      <h3>The security job, pins, Dependabot</h3>
+      <ul>
+        <li>A <code>security</code> job: checkout with <code>fetch-depth: 0</code>; gitleaks downloaded from its release, checksum-verified, run over the history; checkov installed at a pinned version.</li>
+        <li>Fix or skip every checkov finding from the first step, each skip with a reason.</li>
+        <li>Pin every action to a full commit SHA with the version in a comment. Find the SHA for a tag with <code>gh api repos/OWNER/REPO/commits/TAG --jq .sha</code>.</li>
+        <li><code>.github/dependabot.yml</code> for <code>github-actions</code>, <code>gomod</code>, <code>docker</code> and <code>terraform</code> (each root).</li>
+      </ul>
+    </div>
+    <div class="step">
+      <h3>The README</h3>
+      <p>Write it for a reviewer with two minutes: what it is, a mermaid architecture diagram, layout, SLO, decisions table linking ADRs 1 to 7, deploy and destroy, cost (running and idle), game-day results, security notes including the limits. Then the last line, replacing the placeholder with this course's public URL once it's published:</p>
+<pre><code>I learned Terraform for this with a course I built with AI: COURSE_LINK</code></pre>
+      <p>Final checks before you share the link anywhere:</p>
+<pre><code>gitleaks git --redact -v .
+git log --all -p | grep -nE '\b[0-9]{12}\b' | head
+grep -rn '@' --include='*.tf' --include='*.md' . | grep -v example | head</code></pre>
+    </div>
+    <div class="step">
+      <h3>Tear down, cost check</h3>
+      <p>Run the teardown workflow. Check <a href="../cost.html">Cost</a> section 4, and look at the month's bill in Billing → Bills: compare it with what the course predicted.</p>
+    </div>
+  </div>
+
+  <h2>Interview drill</h2>
+  <div class="callout drill">
+    <strong>Present the project, 2 minutes plus 10 of questions</strong>
+    "Tell me about something you've built recently." Present the repo in two minutes, sharing the README on screen, using lesson section 6's outline. Then answer, a few minutes each: "Why ECS and not Kubernetes?" "What's the weakest part of the security?" "What would break first with ten times the traffic?" Record yourself, then watch it.
+  </div>
+  <table class="rubric">
+    <tr><th>Score yourself</th><th>0</th><th>1</th><th>2</th></tr>
+    <tr><td>Two minutes</td><td>Ran over or read the README aloud</td><td>On time, mostly features</td><td>On time; half on decisions and trade-offs; one measured result (time to alert, cost per hour)</td></tr>
+    <tr><td>ECS vs Kubernetes</td><td>"Didn't know Kubernetes"</td><td>"Simpler"</td><td>Budget (EKS control plane is billed hourly), scope (one service), same concepts transfer; how you'd do it on EKS</td></tr>
+    <tr><td>Weakest security point</td><td>"None"</td><td>Named one</td><td>Named one with its mitigation and next step: public tasks behind SGs, broad service wildcards, token readable via ReadOnlyAccess, plan/apply gap</td></tr>
+    <tr><td>10× traffic</td><td>Guessed</td><td>"Add tasks"</td><td>Reasoned from the dashboard: CPU at 0.25 vCPU, desired count fixed, no autoscaling; add ECS service autoscaling on CPU or ALB requests per target; the SLO tells you whether it matters</td></tr>
+  </table>
+  <p>7 to 8: ready to use it in interviews. 4 to 6: rehearse the two minutes three more times. Under 4: rewrite the README's first section, then rehearse.</p>
+  <details class="answer"><summary>Model answer (the two minutes)</summary>
+    <p>"It's a small Go service on AWS, but the point is everything around it. All the infrastructure is Terraform: a VPC, ECS Fargate behind a load balancer, IAM, CloudWatch alarms and a dashboard, split into three tested modules and two environments with separate state.</p>
+    <p>It's deployed by GitHub Actions with no stored AWS keys: OIDC, with one read-only role for pull request plans and an apply role per environment that only trusts that GitHub environment. Prod needs an approval and runs the exact image dev ran. The deploy roles are least privilege: they can only create IAM roles that carry a permissions boundary.</p>
+    <p>I defined an availability SLO of 99.5% at the load balancer, and alert with multiwindow burn rates from the SRE Workbook. Then I tested it: at 20% injected errors the page arrived after about 25 minutes, which matched the arithmetic once you add the deploy time.</p>
+    <p>Two trade-offs I'd call out. There's no NAT gateway, because it alone would cost more than my ten-dollar budget, so tasks have public IPs and the security groups are the only barrier; CI scans for open rules. And the pull request plan and the merge apply are separate runs; I documented that rather than add plan artifacts. With a real budget I'd go private subnets, HTTPS, and an AWS account per environment. Everything costs about five cents an hour when running and nothing when idle, because a nightly job destroys it."</p>
+  </details>
+
+  <h2>Done when</h2>
+  <ul class="checklist" data-unit="12">
+    <li>The apply roles have no AdministratorAccess; a deploy succeeded with the narrowed policies; ADR 7 lists the actions you had to add.</li>
+    <li>Both service roles carry the boundary; the execution policy names exact resources.</li>
+    <li>The admin token works, isn't in state, was rotated, and its readability is documented.</li>
+    <li>The state bucket and registry use KMS; checkov passes with every skip explained; gitleaks passes in CI.</li>
+    <li>Every action is pinned by SHA; Dependabot is configured.</li>
+    <li>The README is complete, ends with the course link, and the final scans are clean.</li>
+    <li>Everything is torn down and you compared the bill with the course's estimate.</li>
+    <li>You recorded the presentation drill, watched it, and scored yourself.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="quiz.html">← Quiz</a>
+    <a class="btn" href="../exam-map.html">Exam topic map →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+</body>
+</html>

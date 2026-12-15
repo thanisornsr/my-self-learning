@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 1 · Why infrastructure as code</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://developer.hashicorp.com/terraform/intro" target="_blank">What is Terraform ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/intro/core-workflow" target="_blank">The core workflow ↗</a>
+  <a href="https://opentofu.org/docs/intro/" target="_blank">OpenTofu ↗</a>
+</header>
+<main>
+  <h1>Unit 1 · Why infrastructure as code</h1>
+  <p class="subtitle">You've set up test labs by hand, by script and through Helm charts, so you know what drifts and what breaks. This unit puts names on those problems, shows the model Terraform uses to solve them, and covers what Terraform doesn't do. Then you start the repo you'll build for the rest of the course.</p>
+
+  <div class="objectives">
+    <strong>By the end of this unit you can:</strong>
+    <ul>
+      <li>Say what goes wrong when infrastructure is changed by hand, and which of those problems a script does and doesn't solve.</li>
+      <li>Explain Terraform's model: configuration, state, real infrastructure, and the plan as the difference between them.</li>
+      <li>Say what Terraform is not: not a reconciliation loop, not transactional, not a config manager.</li>
+      <li>Compare Terraform with CloudFormation, CDK, Pulumi and OpenTofu in two sentences each.</li>
+      <li>Describe the project you'll build and write its first decision record.</li>
+    </ul>
+  </div>
+
+  <h2>1. Three ways to build the same thing</h2>
+  <p>Say you need a network, a load balancer and two containers behind it, on AWS. There are three ways to make that happen.</p>
+  <table>
+    <tr><th>Way</th><th>What it looks like</th><th>What goes wrong</th></tr>
+    <tr><td><strong>Click-ops</strong></td><td>Log in to the AWS console (the web UI) and click through the wizards.</td><td>Nobody reviews it. Nobody can repeat it exactly for a second environment. Six months later nobody knows why a setting is what it is, and the person who clicked it has left.</td></tr>
+    <tr><td><strong>Scripts</strong></td><td>A Bash or Python script that calls the AWS CLI or SDK: create the network, then the subnets, then the load balancer.</td><td>Repeatable, reviewable, but <em>imperative</em>: the script says <em>how</em>, step by step. Run it twice and it tries to create everything twice. Change one setting and you write a second script to modify, in the right order, only what changed. Deleting means a third script.</td></tr>
+    <tr><td><strong>Declarative IaC</strong></td><td>Files that describe the <em>result</em>: "a network with this range, two subnets, a load balancer pointing at them." A tool works out the steps.</td><td>The tool has to know what exists already, which brings its own problems (Unit 5). Most of this course is about using it well.</td></tr>
+  </table>
+  <p><strong>Infrastructure as code</strong> (IaC) means the third row, or more loosely anything where infrastructure is defined in files kept in version control. The point is the same as for application code: changes are reviewed in a pull request, history is in git, and the same files build the same thing twice.</p>
+  <p>Two words you'll hear about the first row. <strong>Click-ops</strong> is the slightly rude name for changing infrastructure by hand in a console. <strong>Drift</strong> is when the real infrastructure no longer matches what the code says, usually because someone made a hand change. Drift is what makes click-ops expensive later: the code stops being the truth, and the next person to apply it may undo a fix without knowing.</p>
+
+  <h2>2. Terraform's model</h2>
+  <p>Terraform keeps three things and compares them.</p>
+<pre class="diagram">  <span class="b">configuration</span>            <span class="y">state</span>                    <span class="g">real infrastructure</span>
+  (your .tf files)         (terraform.tfstate)      (what AWS actually has)
+  "what I want"            "what I made last time,  "what is there now"
+                            and its IDs"
+        │                        │                          │
+        └────────────┬───────────┘                          │
+                     │      refresh: read each object  ◄────┘
+                     ▼      in state from AWS
+                   <span class="p">plan</span>  = the actions that make real match config
+                     │
+                     ▼
+                   <span class="p">apply</span> = call the AWS APIs, record the results in state</pre>
+  <ul>
+    <li><strong>Configuration</strong> is the set of <code>.tf</code> files in one folder, written in HCL (HashiCorp Configuration Language). Unit 3 starts writing it.</li>
+    <li><strong>State</strong> is a JSON file in which Terraform records every object it created and its real-world ID: "the resource I call <code>aws_lb.main</code> is the load balancer with ARN <code>arn:aws:elasticloadbalancing:…</code>". Without it, Terraform can't tell its load balancer apart from anyone else's. Unit 5 is all about state.</li>
+    <li><strong>Plan</strong> compares the three and lists actions: create, update in place, destroy, or destroy and re-create (replace). Nothing changes yet.</li>
+    <li><strong>Apply</strong> carries out a plan.</li>
+  </ul>
+  <p>That gives you the property scripts lack: running apply twice with the same configuration does nothing the second time, because the plan is empty. Tools with this property are called <strong>idempotent</strong>.</p>
+  <div class="callout pro">
+    <strong>If you know Kubernetes</strong>
+    A Kubernetes controller compares desired state (your manifests) with actual state, forever, in a loop. Terraform does the same comparison <em>once</em>, when you run it, and then stops. Nothing watches your AWS account between runs. A hand change made on Tuesday is invisible until somebody runs <code>terraform plan</code> on Friday. That difference explains most of the practices in this course: frequent plans in CI, locking, and a rule against hand changes.
+  </div>
+
+  <h2>3. Providers: Terraform doesn't know AWS</h2>
+  <p>Terraform's core knows how to read configuration, build a dependency graph, keep state and make plans. It knows nothing about any cloud. Everything cloud-specific lives in a <strong>provider</strong>: a separate program, downloaded by <code>terraform init</code>, that turns "create an <code>aws_lb</code> with these arguments" into AWS API calls.</p>
+  <p>The AWS provider is written by HashiCorp, is published on the <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs" target="_blank">Terraform Registry</a>, and has over a thousand resource types. Its documentation is where you look up every argument in this course. There are providers for GitHub, Grafana, Kubernetes, Cloudflare and thousands of other APIs; the same workflow manages all of them.</p>
+  <p>The practical consequence: Terraform can only do what the provider and the underlying API allow. When an AWS feature is new, the provider may not support it yet. When the provider has a bug, Terraform has it too. "Is this a Terraform problem or a provider problem?" is a real question in debugging, and the answer is usually "provider".</p>
+
+  <h2>4. What Terraform doesn't do</h2>
+  <p>Knowing the limits is what separates someone who has used Terraform from someone who has read about it.</p>
+  <ul>
+    <li><strong>It is not transactional.</strong> If an apply creates 10 resources and the 7th fails, the first 6 exist and are in state, and the apply stops. There is no automatic rollback. You fix the cause and apply again; the plan picks up where it stopped. (CloudFormation does roll back a failed stack update. That is one of its real advantages.)</li>
+    <li><strong>It is not a reconciliation loop.</strong> See the callout above.</li>
+    <li><strong>It is not a configuration manager.</strong> It creates a server; it doesn't install packages on it or edit its files. That is Ansible's job, or, better, a container image built in CI. In this course the only thing "inside" the infrastructure is a container image, built by Docker and referenced by tag.</li>
+    <li><strong>It is not a deploy tool for every release.</strong> You can roll out a new image by changing a tag and applying, and this project does, because it is small. Large teams often let Terraform create the service once and leave image rollouts to a dedicated deploy system.</li>
+    <li><strong>It can't stop people clicking.</strong> If someone changes a security group in the console, Terraform finds out at the next plan and proposes to undo it. Process (and IAM, Unit 12) prevents drift; Terraform only detects it.</li>
+  </ul>
+
+  <h2>5. The alternatives, briefly</h2>
+  <p>Interviews ask "why Terraform and not X?". Know one sentence about each, including its weak point.</p>
+  <table>
+    <tr><th>Tool</th><th>What it is</th><th>When it wins</th></tr>
+    <tr><td><strong>CloudFormation</strong></td><td>AWS's own declarative IaC service. You upload a YAML or JSON template; AWS keeps the state (a <em>stack</em>) and applies it.</td><td>AWS-only shops that want AWS to hold the state, roll back failed updates automatically, and support new AWS features on launch day.</td></tr>
+    <tr><td><strong>AWS CDK</strong></td><td>Write infrastructure in TypeScript, Python, Go or Java; CDK generates CloudFormation templates.</td><td>Teams that want loops, classes and tests in a general-purpose language, on AWS only.</td></tr>
+    <tr><td><strong>Pulumi</strong></td><td>Like CDK, general-purpose languages, but multi-cloud with its own engine and state.</td><td>Teams that want a real programming language and many clouds.</td></tr>
+    <tr><td><strong>OpenTofu</strong></td><td>A fork of Terraform, made in 2023 when HashiCorp changed Terraform's licence from the open-source MPL to the Business Source License (BSL). Run by the Linux Foundation.</td><td>Organisations that need an open-source licence. Same language and providers; the two have started to add different features since the fork.</td></tr>
+    <tr><td><strong>Terraform</strong></td><td>Declarative, many providers, state you store where you choose.</td><td>Multi-cloud or multi-API estates (AWS plus GitHub plus Datadog plus Cloudflare), and the largest pool of people, modules and job postings.</td></tr>
+  </table>
+  <p>The BSL forbids using Terraform to build a product that competes with HashiCorp's own. Using it to manage your own or your employer's infrastructure, as here, is allowed.</p>
+  <p>You'll also hear <strong>HCP Terraform</strong> (formerly Terraform Cloud): HashiCorp's hosted service that stores state and runs plans and applies for you. This course does the same jobs with an S3 bucket and GitHub Actions, because you learn more by building them, and because many companies do exactly that.</p>
+
+  <h2>6. The project</h2>
+  <p>By Unit 12 your repo, <code>terraform-aws-slo-service</code>, will build this:</p>
+<pre class="diagram">  GitHub ── pull request ──► Actions: fmt, validate, tflint, tests, checkov, plan
+     │                                     (OIDC: no stored AWS keys)
+     └──── merge to main ───► build image ─► apply <span class="g">dev</span> ─► smoke test ─► approve ─► apply <span class="r">prod</span>
+
+  AWS account (ap-southeast-1)
+  ├─ bootstrap:  <span class="y">S3 state bucket</span> · budget · image registry (ECR) · CI roles
+  ├─ <span class="g">dev</span>:   VPC ─ 2 public subnets ─ load balancer ─► Fargate task (Go service)
+  │         CloudWatch: logs · dashboard · SLO burn-rate alarms ─► email
+  └─ <span class="r">prod</span>:  same modules, 2 tasks, its own state and IAM role</pre>
+  <p>Each unit adds one layer. Don't worry about the names yet: every box is explained in the unit that builds it.</p>
+  <p>Decisions get written down as you make them, in <strong>architecture decision records</strong> (ADRs): short files in <code>docs/decisions/</code>, one per decision, each with context, decision and consequences. An accepted ADR isn't edited later; a new one replaces it. They're what a reviewer reads to understand why your repo looks the way it does, and they are excellent interview material.</p>
+
+  <div class="callout team">
+    <strong>What they mean when they say…</strong>
+    <dl>
+      <dt>Is it in Terraform?</dt>
+      <dd>Is this resource defined in code, or was it made by hand? If by hand, nobody can safely change it, and an apply might not know it exists.</dd>
+      <dt>Someone click-opsed it.</dt>
+      <dd>A hand change in the console. Usually said while looking at an unexpected plan.</dd>
+      <dt>We have drift.</dt>
+      <dd>Real infrastructure differs from the code. The next apply will either revert the hand change or fail.</dd>
+      <dt>The plan is clean.</dt>
+      <dd>"No changes": the code, the state and the real infrastructure agree.</dd>
+      <dt>Treat servers as cattle, not pets.</dt>
+      <dd>Don't repair or hand-tune individual machines; replace them from code. IaC is what makes replacing cheap.</dd>
+      <dt>Immutable infrastructure.</dt>
+      <dd>Change by replacing, never by editing in place: a new image, a new task, then remove the old one.</dd>
+      <dt>Why Terraform over CloudFormation?</dt>
+      <dd>They want trade-offs, not loyalty: multi-provider and portable skills versus AWS-managed state and automatic rollback.</dd>
+    </dl>
+  </div>
+
+  <h2>Summary</h2>
+  <ul>
+    <li>Hand changes can't be reviewed or repeated, and they cause drift. Scripts are repeatable but make you handle order, re-runs and deletion yourself.</li>
+    <li>Terraform compares configuration, state and real infrastructure, and the plan is the difference. Apply is idempotent: the second run does nothing.</li>
+    <li>Providers do the cloud-specific work. Terraform is only as good as its provider.</li>
+    <li>Terraform is not transactional, not a continuous loop and not a config manager. A failed apply leaves a partial result for you to finish.</li>
+    <li>Know one real trade-off for CloudFormation, CDK, Pulumi and OpenTofu.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="../index.html">← All units</a>
+    <a class="btn" href="quiz.html">Quiz →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>trackLesson(1)</script>
+</body>
+</html>

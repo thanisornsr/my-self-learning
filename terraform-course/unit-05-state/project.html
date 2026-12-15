@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 5 · Project: Remote state</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://developer.hashicorp.com/terraform/language/backend/s3" target="_blank">S3 backend ↗</a>
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/budgets_budget" target="_blank">aws_budgets_budget ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/cli/commands/force-unlock" target="_blank">force-unlock ↗</a>
+</header>
+<main>
+  <h1>Unit 5 · Project: Remote state</h1>
+  <p class="subtitle">Create the state bucket, move its own state into it, point dev at it, and adopt the hand-made budget. Then cause the failures this setup prevents: a second apply while one is running, a rename without a <code>moved</code> block, and drift.</p>
+
+  <div class="objectives">
+    <strong>Deliverables:</strong> <code>bootstrap/</code> (state bucket, budget, backend) applied and stored in S3; <code>envs/dev</code> using the S3 backend; a <code>moved</code> block; the budget imported.<br>
+    <strong>Compare with:</strong> <code>unit-05-state/solution/</code>.<br>
+    <strong>Time:</strong> about 3 hours. <strong>Cost:</strong> fractions of a cent (S3 requests and storage). The bucket stays after the lab on purpose.
+  </div>
+
+  <h2>Lab</h2>
+  <div class="steps">
+    <div class="step">
+      <h3>Write bootstrap/</h3>
+      <p>Copy <code>versions.tf</code> from <code>envs/dev</code>. Then, reading the registry pages for each resource as you go:</p>
+      <ul>
+        <li><code>variables.tf</code>: <code>region</code>, <code>budget_email</code> (no default), <code>monthly_budget_usd</code> (default 10).</li>
+        <li><code>providers.tf</code>: default tags with <code>Component = "bootstrap"</code>.</li>
+        <li><code>state.tf</code>: <code>aws_s3_bucket</code> with <code>bucket_prefix</code> and <code>prevent_destroy</code>; versioning; a lifecycle configuration that expires noncurrent versions after 90 days; server-side encryption; public access block (all four true); a bucket policy from an <code>aws_iam_policy_document</code> data source that denies requests where <code>aws:SecureTransport</code> is false.</li>
+        <li><code>outputs.tf</code>: <code>state_bucket</code>.</li>
+        <li><code>terraform.tfvars</code> with your email (git-ignored) and <code>terraform.tfvars.example</code> with a placeholder.</li>
+      </ul>
+      <p>Leave the budget for later and don't write <code>backend.tf</code> yet.</p>
+    </div>
+    <div class="step">
+      <h3>Apply locally, then migrate</h3>
+<pre><code>cd bootstrap
+terraform init &amp;&amp; terraform apply
+terraform output -raw state_bucket</code></pre>
+      <p>Write <code>backend.tf</code> (an empty <code>backend "s3" {}</code>), <code>backend.hcl.example</code> with a placeholder bucket, and your real <code>backend.hcl</code> with key <code>bootstrap/terraform.tfstate</code>, <code>encrypt = true</code>, <code>use_lockfile = true</code>. Then:</p>
+<pre><code>terraform init -migrate-state -backend-config=backend.hcl   <span class="c"># answer yes to copy the state</span>
+aws s3 ls s3://$(terraform output -raw state_bucket) --recursive
+rm terraform.tfstate terraform.tfstate.backup
+terraform plan     <span class="c"># No changes, now reading state from S3</span></code></pre>
+    </div>
+    <div class="step">
+      <h3>Try to destroy the bucket</h3>
+<pre><code>terraform plan -destroy</code></pre>
+      <p>It fails, naming <code>prevent_destroy</code>. Good. Read the error so you recognise it later.</p>
+    </div>
+    <div class="step">
+      <h3>Import the budget</h3>
+      <p>Write <code>budget.tf</code>: a <code>data "aws_caller_identity"</code>, an <code>import</code> block with ID <code>&lt;account_id&gt;:monthly-budget</code>, and the <code>aws_budgets_budget</code> resource matching what you created in Unit 2 (name, COST, 10 USD, MONTHLY, the two notifications using <code>var.budget_email</code>).</p>
+<pre><code>terraform plan</code></pre>
+      <p>Expect <em>1 to import</em>. If it also shows changes, read each one. A limit shown as <code>"10.0" -&gt; "10"</code> is formatting; a missing notification means your block doesn't match reality, so fix the code. When the plan is what you expect, apply. Then delete the import block and the data source (they only matter once) and plan again: no changes.</p>
+    </div>
+    <div class="step">
+      <h3>Move dev to the backend</h3>
+      <p>In <code>envs/dev</code>: add <code>backend.tf</code>, <code>backend.hcl.example</code> and your <code>backend.hcl</code> with key <code>envs/dev/terraform.tfstate</code>. Run <code>terraform init -migrate-state -backend-config=backend.hcl</code>. The local state from Unit 4's destroy is nearly empty; migrating it anyway is good practice. Delete the local files afterwards. Apply to create the registry again.</p>
+    </div>
+    <div class="step">
+      <h3>Feel the lock</h3>
+      <p>In one terminal, <code>terraform apply</code> in <code>envs/dev</code> and leave it at the "Enter a value" prompt. In a second terminal, <code>terraform plan</code>. Read the lock error: who holds it, since when. Then look at the bucket:</p>
+<pre><code>aws s3 ls s3://&lt;bucket&gt;/envs/dev/</code></pre>
+      <p>You'll see the <code>.tflock</code> object. Answer "no" in the first terminal and list again: it's gone.</p>
+    </div>
+    <div class="step">
+      <h3>Rename with and without moved</h3>
+      <p>Rename <code>aws_ecr_lifecycle_policy.app</code> to <code>keep_recent</code>. Plan: one destroy, one create. Add the <code>moved</code> block; plan: "has moved to", nothing destroyed. Apply. Keep the block.</p>
+    </div>
+    <div class="step">
+      <h3>Drift and refresh-only</h3>
+      <p>In the console, add a tag <code>Hand = "made"</code> to the registry. Then:</p>
+<pre><code>terraform plan -refresh-only     <span class="c"># reports the tag, proposes nothing</span>
+terraform plan                   <span class="c"># proposes removing the tag</span></code></pre>
+      <p>Apply the normal plan to remove it. Then list the state object's versions, so you know where to look if you ever need to roll back:</p>
+<pre><code>aws s3api list-object-versions --bucket &lt;bucket&gt; --prefix envs/dev/terraform.tfstate \
+  --query 'Versions[].{v:VersionId,at:LastModified}' --output table</code></pre>
+    </div>
+    <div class="step">
+      <h3>Destroy dev, commit</h3>
+<pre><code>terraform -chdir=envs/dev destroy
+git add -A &amp;&amp; git status     <span class="c"># backend.hcl and terraform.tfvars must NOT be listed</span>
+git commit -m "Remote state in S3 with locking; import the budget"</code></pre>
+    </div>
+  </div>
+
+  <h2>Interview drill</h2>
+  <div class="callout drill">
+    <strong>Incident: "The state is wrong." 10 minutes, out loud</strong>
+    A teammate ran <code>terraform state rm module.db.aws_db_instance.main</code> in prod by mistake, then ran <code>terraform apply</code>. The apply is now trying to create a new database with the same name and failing because the name is taken. Nobody has changed anything else. Walk through how you'd assess and fix this, and what you'd change so it can't happen again.
+  </div>
+  <table class="rubric">
+    <tr><th>Score yourself</th><th>0</th><th>1</th><th>2</th></tr>
+    <tr><td>Stop the bleeding</td><td>Went straight to fixing</td><td>Stopped further applies</td><td>Stopped applies and CI for prod, confirmed the real database is untouched and serving</td></tr>
+    <tr><td>Fix</td><td>Recreate the database</td><td>Re-import it</td><td>Import block (reviewed) or restore the previous state version from the versioned bucket; then a plan showing no changes</td></tr>
+    <tr><td>Risk awareness</td><td>None</td><td>"Be careful"</td><td>Noticed that the failed create was the better outcome: a different name would have made a second, empty database; checked nothing else was dropped</td></tr>
+    <tr><td>Prevention</td><td>"Be more careful"</td><td>Restrict who can run state commands</td><td>Prod applies only from CI; humans read-only on prod state; <code>removed</code>/<code>moved</code> blocks instead of state CLI; <code>prevent_destroy</code> on stateful resources</td></tr>
+  </table>
+  <p>7 to 8: ready. 4 to 6: re-read sections 5 and 6. Under 4: redo the import step of the lab.</p>
+  <details class="answer"><summary>Model answer</summary>
+    <p>"First, freeze prod changes: pause the pipeline and tell the team not to apply. Check the database itself in the console: it's still running, because <code>state rm</code> only changes Terraform's records, not AWS. So users aren't affected.</p>
+    <p>Then two ways to fix. The quickest is the state bucket's versioning: restore the version of the prod state object from just before the <code>state rm</code>. I'd download the current version first as a backup, compare the two with <code>jq</code> to confirm the only difference is the database, then restore. The other way is to add an <code>import</code> block for <code>module.db.aws_db_instance.main</code> with the instance identifier and apply it through a pull request. Either way, the proof is a plan that says no changes.</p>
+    <p>One thing I'd point out in the review: the failed create was the better outcome. If the name had been generated, Terraform would have created a second, empty database, and the app config might have pointed at it on the next deploy.</p>
+    <p>To prevent it: humans get read-only access to prod state, and prod applies only from CI. State surgery happens through <code>removed</code> and <code>moved</code> blocks in pull requests, not the CLI. And databases get <code>prevent_destroy</code> plus AWS-side deletion protection, so even a bad plan can't delete one."</p>
+  </details>
+
+  <h2>Done when</h2>
+  <ul class="checklist" data-unit="5">
+    <li>bootstrap's state is in S3, local state files are deleted, and a plan shows no changes.</li>
+    <li>A destroy plan for the bucket fails on <code>prevent_destroy</code>.</li>
+    <li>The budget is imported and the import block is gone; plan is clean.</li>
+    <li>dev uses the S3 backend; you saw the lock error and the <code>.tflock</code> object.</li>
+    <li>A rename went through a <code>moved</code> block with no destroy.</li>
+    <li>You saw drift with <code>-refresh-only</code> and listed state versions.</li>
+    <li>dev is destroyed; <code>backend.hcl</code> and <code>terraform.tfvars</code> are not in git.</li>
+    <li>You did the incident drill and scored yourself.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="quiz.html">← Quiz</a>
+    <a class="btn" href="../unit-06-networking/lesson.html">Unit 6: Networking as code →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+</body>
+</html>

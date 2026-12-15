@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 12 · Hardening and wrap-up</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html" target="_blank">Permissions boundaries ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/language/manage-sensitive-data/ephemeral" target="_blank">Ephemeral values ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/language/manage-sensitive-data/write-only" target="_blank">Write-only arguments ↗</a>
+  <a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/secrets-envvar-ssm-paramstore.html" target="_blank">ECS secrets from Parameter Store ↗</a>
+</header>
+<main>
+  <h1>Unit 12 · Hardening and wrap-up</h1>
+  <p class="subtitle">The project works. This unit makes it something you'd defend in a security review: deploy roles with only the permissions they need, a secret that never touches state, encryption with KMS, scanners in CI, pinned dependencies. Then the README that turns the repo into a portfolio piece, and the two-minute story you'll tell about it.</p>
+
+  <div class="objectives">
+    <strong>By the end of this unit you can:</strong>
+    <ul>
+      <li>Replace an admin CI role with a least-privilege policy, and explain why IAM permissions need a permissions boundary.</li>
+      <li>Handle a secret with Terraform without storing it in state: ephemeral resources, write-only arguments, and their limits.</li>
+      <li>Explain KMS keys, AWS managed versus customer managed, and when each is worth it.</li>
+      <li>Run checkov and gitleaks in CI, and document accepted findings in code.</li>
+      <li>Pin actions by commit SHA and keep pins current with Dependabot.</li>
+      <li>Present the project in two minutes, including its trade-offs.</li>
+    </ul>
+  </div>
+
+  <h2>1. Least privilege for the deploy roles</h2>
+  <p>Since Unit 10 the apply roles have <code>AdministratorAccess</code>. Narrowing it is harder than it looks, because the pipeline must create IAM roles (the task and execution roles), and <strong>unrestricted <code>iam:CreateRole</code> plus <code>iam:PutRolePolicy</code> is administrator access</strong>: create a role with <code>"Action": "*"</code>, let the pipeline assume it, done. Any policy that allows creating roles must stop that.</p>
+  <p>A <strong>permissions boundary</strong> is the tool. It's a managed policy attached to a role as a ceiling: the role's effective permissions are the <em>intersection</em> of its own policies and its boundary. Then:</p>
+<pre><code><span class="c"># deploy policy for dev (bootstrap/ci-permissions.tf), simplified</span>
+statement {
+  actions   = [<span class="s">"iam:CreateRole"</span>, <span class="s">"iam:PutRolePolicy"</span>, <span class="s">"iam:DeleteRolePolicy"</span>, <span class="s">"iam:PutRolePermissionsBoundary"</span>]
+  resources = [<span class="s">"arn:aws:iam::&lt;account&gt;:role/slo-service-dev-*"</span>]
+  condition {
+    test     = <span class="s">"StringEquals"</span>
+    variable = <span class="s">"iam:PermissionsBoundary"</span>
+    values   = [aws_iam_policy.workload_boundary.arn]
+  }
+}
+statement {
+  effect    = <span class="s">"Deny"</span>
+  actions   = [<span class="s">"iam:DeleteRolePermissionsBoundary"</span>]
+  resources = [<span class="s">"*"</span>]
+}</code></pre>
+  <p>The pipeline can create roles only with this project's name prefix, only if they carry the boundary, and can never remove it. The boundary allows only what a task needs: pull from this registry, write to <code>/ecs/slo-service-*</code> log groups, read <code>/slo-service/*</code> parameters. So even a role with <code>*:*</code> attached can do no more than that.</p>
+  <p>The rest of the policy, per environment:</p>
+  <ul>
+    <li>The services the stack uses (EC2 networking actions only, ECS, ELB, CloudWatch, Logs, SNS), with an <code>aws:RequestedRegion</code> condition: nothing outside Singapore.</li>
+    <li><code>iam:PassRole</code> on its own roles, only to <code>ecs-tasks.amazonaws.com</code> (<code>iam:PassedToService</code>). <strong>PassRole</strong> is the permission to hand a role to a service; without a condition it lets you hand a powerful role to something you control.</li>
+    <li><code>iam:CreateServiceLinkedRole</code> for ECS and ELB only. A <strong>service-linked role</strong> is a role AWS services create in your account on first use.</li>
+    <li>State objects under <code>envs/&lt;env&gt;/</code> only: dev's pipeline can't read or overwrite prod's state.</li>
+    <li>Only dev may push images; prod only reads them.</li>
+  </ul>
+  <p>The execution role gets the same treatment: an inline policy naming the registry, the log group and the parameter, replacing the managed <code>AmazonECSTaskExecutionRolePolicy</code> with its <code>"Resource": "*"</code>.</p>
+  <p><strong>How you write such a policy:</strong> start from the resource types in your plan, run the pipeline, and add what an <code>AccessDenied</code> error names. Errors name the action and resource, so each round is quick. <strong>IAM Access Analyzer</strong> can also generate a policy from CloudTrail records of a real run (CloudTrail is AWS's log of API calls), which you then trim. This policy was written from the plan and hasn't been through a live apply, and ADR 7 says so.</p>
+  <p>What's still broad: <code>ecs:*</code>, <code>elasticloadbalancing:*</code> and the like, within their services. Tightening further would use conditions on the <code>Project</code> tag, which not every action supports. Knowing where you stopped, and why, is part of the answer.</p>
+
+  <h2>2. Secrets without state</h2>
+  <p>The service gets an admin endpoint, <code>POST /admin/fault</code>, which changes the fault settings without a deploy (for faster game days). It needs a token. The usual options for storing it:</p>
+  <ul>
+    <li><strong>SSM Parameter Store</strong> (part of AWS Systems Manager): key-value parameters; a <code>SecureString</code> is encrypted with KMS. Standard parameters are free.</li>
+    <li><strong>AWS Secrets Manager</strong>: built for secrets, with automatic rotation for some services; billed per secret per month.</li>
+    <li><strong>HashiCorp Vault</strong>: a separate secrets system, often used across clouds. Its strength is <em>dynamic secrets</em>: short-lived credentials created per request. Terraform can read from it with the Vault provider, and HCP Vault is the hosted version.</li>
+  </ul>
+  <p>ECS injects the token at start-up: the container definition's <code>secrets</code> list names the parameter's ARN, and the execution role reads it (<code>ssm:GetParameters</code>) and sets <code>ADMIN_TOKEN</code> in the container's environment. The value is never in the task definition.</p>
+  <p>But if Terraform generated the token with a <code>random_password</code> <em>resource</em> and passed it to the parameter's <code>value</code>, it would be in state in plain text. Two newer features avoid that:</p>
+<pre><code><span class="k">ephemeral</span> <span class="s">"random_password"</span> <span class="s">"admin_token"</span> {   <span class="c"># Terraform 1.10+: exists only during the run</span>
+  length  = 32
+  special = <span class="k">false</span>
+}
+
+<span class="k">resource</span> <span class="s">"aws_ssm_parameter"</span> <span class="s">"admin_token"</span> {
+  name             = <span class="s">"/slo-service/${var.environment}/admin-token"</span>
+  type             = <span class="s">"SecureString"</span>
+  value_wo         = ephemeral.random_password.admin_token.result   <span class="c"># 1.11+: write-only</span>
+  value_wo_version = var.admin_token_version
+}</code></pre>
+  <ul>
+    <li>An <strong>ephemeral resource</strong> produces a value during plan or apply that's never written to the plan file or state. It can only be used where ephemeral values are allowed: other ephemeral contexts, provider configuration, and write-only arguments.</li>
+    <li>A <strong>write-only argument</strong> (<code>value_wo</code>) is sent to the API and never stored. Since Terraform keeps no copy, it can't tell when the value changed; <code>value_wo_version</code> is the signal. Increase <code>admin_token_version</code> and the next apply writes a new token: that's rotation. New tasks pick it up on their next deploy.</li>
+  </ul>
+  <p><strong>The limit, stated plainly:</strong> the token isn't in state, but it's still in Parameter Store, and anyone allowed <code>ssm:GetParameter</code> on it can read it. That includes the plan role: <code>ReadOnlyAccess</code> covers <code>ssm:Get*</code>, and the AWS managed <code>aws/ssm</code> key lets any account principal decrypt through SSM. In this project that's acceptable (a game-day token for a demo service). For a real secret you'd deny the plan role <code>ssm:GetParameter*</code> on that path, or use a customer managed key whose policy excludes it. And the app compares the token in constant time and disables the endpoint entirely when no token is set.</p>
+
+  <h2>3. Encryption with KMS</h2>
+  <p><strong>AWS KMS</strong> (Key Management Service) holds encryption keys and performs encryption for other services. Two kinds of key matter here:</p>
+  <table>
+    <tr><th></th><th>AWS managed key (<code>aws/s3</code>, <code>aws/ssm</code>, <code>aws/ecr</code>)</th><th>Customer managed key</th></tr>
+    <tr><td>Created by</td><td>AWS, on first use</td><td>You, in Terraform (<code>aws_kms_key</code>)</td></tr>
+    <tr><td>Key policy</td><td>Fixed: account principals may use it through that service</td><td>Yours: who may use and administer it</td></tr>
+    <tr><td>Cost</td><td>No monthly fee</td><td>About 1 USD per key per month, plus requests</td></tr>
+    <tr><td>Use when</td><td>Encryption at rest is the requirement</td><td>You need to control or audit who decrypts, rotate on your schedule, or share across accounts</td></tr>
+  </table>
+  <p>The state bucket now uses <code>aws:kms</code> (SSE-KMS) with an S3 <strong>bucket key</strong>, which makes S3 call KMS far less often and keeps request costs negligible; ECR uses KMS too. Both use AWS managed keys. Checkov flags "not encrypted with a customer managed key" on several resources; each is skipped in the code with the reason (cost against value for this project).</p>
+
+  <h2>4. Scanners in CI</h2>
+  <p>A <code>security</code> job runs on every pull request:</p>
+  <ul>
+    <li><strong>gitleaks</strong> over the full history (<code>fetch-depth: 0</code>), downloaded and checked against the release's SHA-256 before running.</li>
+    <li><strong>checkov</strong>, a policy-as-code scanner with hundreds of rules for Terraform (public buckets, open security groups, missing encryption, wildcard IAM). <strong>trivy</strong> does the same job and also scans images; either is fine.</li>
+  </ul>
+  <p>Each checkov finding on this project was either fixed (KMS encryption on the state bucket and the registry) or accepted with a comment on the resource:</p>
+<pre><code><span class="k">resource</span> <span class="s">"aws_ssm_parameter"</span> <span class="s">"admin_token"</span> {
+  <span class="c">#checkov:skip=CKV_AWS_337:Encrypted with the AWS managed aws/ssm key; a customer managed key costs money monthly for a low-value game-day token.</span>
+  ...</code></pre>
+  <p>The skip lives next to the code it's about, with a reason a reviewer can disagree with. That's the difference between "we suppressed the scanner" and "we made a decision". Twenty skip comments is a lot to read, and that's fine: each is a sentence.</p>
+  <p>HCP Terraform has its own policy-as-code layer, <strong>Sentinel</strong> (and supports OPA, Open Policy Agent), which checks plans before apply. Same idea, at a different point: on the plan rather than the code.</p>
+
+  <h2>5. Supply chain</h2>
+  <ul>
+    <li><strong>Actions pinned by commit SHA</strong>: <code>uses: actions/checkout@3d3c42e5… # v7.0.1</code>. A tag like <code>@v7</code> can be moved to different code by whoever controls the action's repository, and compromised actions have stolen CI secrets this way. A SHA can't move.</li>
+    <li><strong>Dependabot</strong> opens weekly pull requests bumping action SHAs, Go modules, the Docker base image, and the Terraform providers in each root's lock file. Each runs the full pipeline, including a plan, so an upgrade that changes infrastructure shows up in review.</li>
+    <li>The lock file, the pinned Terraform version, the pinned tflint ruleset, checkov and gitleaks versions: everything that runs in CI is a specific version.</li>
+  </ul>
+
+  <h2>6. The README and the story</h2>
+  <p>The README is what a hiring manager reads, probably for under two minutes. It has: one paragraph on what this is; an architecture diagram (mermaid, rendered by GitHub); the repo layout; the SLO; a table of decisions linking each ADR; how to deploy and destroy; cost while running and idle; the game-day results; security notes. And it ends with the line linking to this course.</p>
+  <p>Practise saying it. A good two-minute version follows the README's order and spends half its time on decisions and trade-offs, because that's what separates someone who followed a tutorial from someone who could run it in production:</p>
+  <ol>
+    <li>What it is: a Go service on Fargate, everything in Terraform, two environments, deployed by a pipeline with no stored keys.</li>
+    <li>Reliability: an availability SLO with burn-rate alerts, tested in a game day; the time-to-alert you measured.</li>
+    <li>Two trade-offs: no NAT gateway (cost, compensated by security groups and scanning), and the plan/apply gap.</li>
+    <li>Security: OIDC, least-privilege roles with a boundary, secrets out of state, and the token-readability limit.</li>
+    <li>What you'd do next with a real budget: private subnets, HTTPS, accounts per environment.</li>
+  </ol>
+
+  <h2>7. Where to go from here</h2>
+  <ul>
+    <li><strong>Kubernetes:</strong> rebuild the service layer on EKS with Terraform for the cluster and Helm for the app. The network, IAM and observability thinking carries over. Mind the cost: the EKS control plane is billed per hour.</li>
+    <li><strong>Grafana:</strong> the CloudWatch data source, or Amazon Managed Prometheus scraping <code>/metrics</code>.</li>
+    <li><strong>The exam:</strong> the <a href="../exam-map.html">Associate topic map</a> lists the few topics this course covered only briefly.</li>
+  </ul>
+
+  <div class="callout team">
+    <strong>What they mean when they say…</strong>
+    <dl>
+      <dt>CreateRole is admin.</dt>
+      <dd>Without a boundary condition, the right to create and attach policies to roles is the right to grant yourself anything.</dd>
+      <dt>Scope PassRole.</dt>
+      <dd>Limit which roles can be passed and to which service.</dd>
+      <dt>Keep secrets out of state.</dt>
+      <dd>Ephemeral values and write-only arguments, or have the app read the secret directly from a secret store.</dd>
+      <dt>CMK or AWS managed?</dt>
+      <dd>Customer managed key if you need control over who decrypts; otherwise AWS managed is fine and free.</dd>
+      <dt>Pin to a SHA.</dt>
+      <dd>Third-party actions by full commit hash, with Dependabot to keep them current.</dd>
+      <dt>Is that skip justified?</dt>
+      <dd>Every scanner suppression should carry a reason a reviewer can evaluate.</dd>
+    </dl>
+  </div>
+
+  <h2>Summary</h2>
+  <ul>
+    <li>Least privilege: per-environment deploy policies, IAM limited to named roles that must carry a boundary, PassRole only to ECS tasks, own state only, region-limited.</li>
+    <li>Secrets: ephemeral <code>random_password</code> into <code>value_wo</code>, rotated by <code>value_wo_version</code>; injected into the container via <code>secrets</code>. Not in state, still readable in Parameter Store by roles that can read it.</li>
+    <li>KMS: AWS managed keys by default; customer managed keys when you need control, at a monthly cost.</li>
+    <li>CI: gitleaks over history, checkov with reasoned skips, SHA-pinned actions, Dependabot.</li>
+    <li>The README and a two-minute story centred on decisions and trade-offs.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="../unit-11-slo-alerting/project.html">← Unit 11</a>
+    <a class="btn" href="quiz.html">Quiz →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>trackLesson(12)</script>
+</body>
+</html>

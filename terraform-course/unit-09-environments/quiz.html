@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 9 · Quiz</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Unit 9 · Quiz</h1>
+  <p class="subtitle">Answer each question and press <strong>Check answer</strong>. Aim for 80% or more.</p>
+  <div id="quiz"></div>
+  <div class="next">
+    <a class="btn ghost" href="lesson.html">← Lesson</a>
+    <a class="btn" href="project.html">Project →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>
+renderQuiz({
+  unit: 9,
+  questions: [
+    {
+      q: "With CLI workspaces, what decides whether <code>terraform apply</code> changes dev or prod?",
+      options: [
+        "The folder you're in",
+        "The currently selected workspace, stored locally in <code>.terraform/</code>",
+        "A tfvars file",
+        "The AWS profile",
+      ],
+      answer: [1],
+      explain: "That hidden selection is the main risk: the command looks the same for both environments.",
+    },
+    {
+      q: "Which are advantages of one directory per environment over CLI workspaces?",
+      options: [
+        "The environment is visible in the path of every command",
+        "Each environment can use a different IAM role, backend or account",
+        "No code is repeated",
+        "An environment can have resources the others don't, without conditionals",
+      ],
+      answer: [0, 1, 3],
+      explain: "The cost is repeated wiring in each folder.",
+    },
+    {
+      q: "What's the main reason to build the image once and deploy the same tag to dev and then prod?",
+      options: [
+        "It saves build minutes",
+        "Prod runs exactly the artifact that was tested in dev; two builds of one commit can differ",
+        "ECR charges per build",
+        "Prod can't build images",
+      ],
+      answer: [1],
+      explain: "Base images and dependencies can change between builds. Immutable tags make \"the same tag\" mean \"the same bytes\".",
+    },
+    {
+      q: "Why does the shared registry live in <code>bootstrap/</code> and not in <code>envs/dev</code>?",
+      options: [
+        "ECR repositories can't be in environment folders",
+        "It must outlive <code>make down</code> in any environment, since prod runs images from it",
+        "Bootstrap is cheaper",
+        "To use -target",
+      ],
+      answer: [1],
+      explain: "Things with a longer life than an environment belong in a longer-lived root.",
+    },
+    {
+      q: "Prod needs the registry URL. Why use <code>data \"aws_ecr_repository\"</code> instead of <code>terraform_remote_state</code> on bootstrap?",
+      options: [
+        "remote_state is deprecated",
+        "The lookup needs only permission to describe the repository; remote_state needs read access to bootstrap's whole state",
+        "Data sources are faster",
+        "remote_state can't read outputs",
+      ],
+      answer: [1],
+      explain: "Least privilege, and no coupling to how or where bootstrap stores state.",
+    },
+    {
+      q: "You delete the per-environment registry's resource blocks from <code>envs/dev</code>. What happens on the next dev apply?",
+      options: [
+        "Nothing: Terraform forgets it",
+        "Terraform destroys that registry, because it's in state but no longer in the code",
+        "It moves to bootstrap automatically",
+        "Apply fails",
+      ],
+      answer: [1],
+      explain: "To forget without destroying, use a <code>removed</code> block with <code>destroy = false</code>.",
+    },
+    {
+      q: "Why do dev (10.20.0.0/16) and prod (10.21.0.0/16) use different VPC ranges when they're never connected?",
+      options: [
+        "AWS requires unique ranges per account",
+        "So they could be peered or connected to a shared network later without renumbering",
+        "Prod needs more addresses",
+        "Security groups need it",
+      ],
+      answer: [1],
+      explain: "Overlapping ranges can't be routed to each other. Choosing distinct ranges now costs nothing.",
+    },
+    {
+      q: "What does putting each environment in its own AWS account add over separate state and IAM roles in one account?",
+      options: [
+        "Nothing",
+        "The strongest isolation AWS has: separate access, quotas, billing and blast radius",
+        "Faster applies",
+        "It's required by Terraform",
+      ],
+      answer: [1],
+      explain: "Mistakes and leaked credentials in one account can't reach another without explicit cross-account trust.",
+    },
+  ],
+}, document.getElementById("quiz"))
+</script>
+</body>
+</html>

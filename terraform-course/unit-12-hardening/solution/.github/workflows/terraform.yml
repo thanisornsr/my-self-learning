@@ -1,0 +1,262 @@
+# Pull request: check, test, and plan both environments. Nothing is changed.
+# Merge to main: build the image once, apply to dev, then to prod after a
+# reviewer approves the prod environment.
+#
+# Every action is pinned to a full commit SHA, with the release it came from in
+# a comment. A tag like @v7 can be moved to different code by whoever controls
+# the action's repository; a SHA can't. Dependabot can still bump the pins.
+#
+# AWS access uses OIDC: no AWS keys are stored in GitHub. Repository variables
+# (Settings > Secrets and variables > Actions > Variables) hold the role ARNs
+# and the state bucket name, from `terraform -chdir=bootstrap output`.
+# The alert email is a repository secret, ALERT_EMAIL, so it's masked in logs.
+name: terraform
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# Default for every job: read the code, nothing else. Jobs that talk to AWS
+# add id-token: write, which lets them request an OIDC token.
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: ap-southeast-1
+  TF_VERSION: 1.17.3
+  TFLINT_VERSION: v0.66.0
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: app/go.mod
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive
+
+      - name: terraform validate
+        run: |
+          for d in bootstrap envs/dev envs/prod; do
+            terraform -chdir=$d init -backend=false
+            terraform -chdir=$d validate
+          done
+
+      - name: Module tests (mocked provider, no AWS access)
+        run: |
+          for m in modules/*; do
+            terraform -chdir=$m init -backend=false
+            terraform -chdir=$m test
+          done
+
+      - name: tflint
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # avoids rate limits when downloading the AWS ruleset
+        run: |
+          tflint --init
+          tflint --recursive --config "$PWD/.tflint.hcl"
+
+      - name: Go tests
+        working-directory: app
+        run: go test ./...
+
+  security:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # scan the whole history, not only the last commit
+
+      # The gitleaks CLI (MIT licence), downloaded and checked against the
+      # release's published SHA-256 before it runs.
+      - name: Secret scan (gitleaks)
+        run: |
+          curl -sSLo gitleaks.tgz https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz
+          echo "${GITLEAKS_SHA256}  gitleaks.tgz" | sha256sum -c
+          tar xzf gitleaks.tgz gitleaks
+          ./gitleaks git --redact --verbose .
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+
+      # Misconfiguration scan. Accepted findings are skipped in the code with
+      # a "checkov:skip" comment that says why.
+      - name: Terraform security scan (checkov)
+        run: |
+          python3 -m venv /tmp/checkov
+          /tmp/checkov/bin/pip install --quiet "checkov==${CHECKOV_VERSION}"
+          /tmp/checkov/bin/checkov --directory . --framework terraform --compact --quiet --skip-path '\.tftest\.hcl$'
+        env:
+          CHECKOV_VERSION: 3.4.15
+
+  plan:
+    if: github.event_name == 'pull_request'
+    needs: [checks, security]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [dev, prod]
+    # A newer push to the same pull request cancels the old plan.
+    concurrency:
+      group: plan-${{ github.event.pull_request.number }}-${{ matrix.env }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_PLAN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true # public repo: keep the account ID out of logs
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform init
+        working-directory: envs/${{ matrix.env }}
+        run: |
+          sed "s/slo-service-tfstate-REPLACE_ME/${{ vars.TF_STATE_BUCKET }}/" backend.hcl.example > backend.hcl
+          terraform init -backend-config=backend.hcl
+
+      # The image for this commit isn't built until merge. The plan only needs
+      # the tag, to show the task definition change.
+      - name: terraform plan
+        working-directory: envs/${{ matrix.env }}
+        env:
+          TF_VAR_image_tag: ${{ github.event.pull_request.head.sha }}
+          TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+        run: |
+          terraform plan -lock-timeout=5m -out=tfplan
+          {
+            echo "### Plan for ${{ matrix.env }}"
+            echo '<details><summary>Show plan</summary>'
+            echo
+            echo '```'
+            # ARNs and the registry URL contain the account ID; the summary isn't masked.
+            terraform show -no-color tfplan | sed "s/$(aws sts get-caller-identity --query Account --output text)/<account>/g" | tail -c 60000
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-dev:
+    if: github.event_name == 'push'
+    needs: [checks, security]
+    # Build on an ARM runner: the tasks run on ARM64 (Graviton).
+    runs-on: ubuntu-24.04-arm
+    # The job runs "in" the dev environment, so its OIDC token says
+    # environment:dev, which is what the apply-dev role trusts.
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: apply-dev
+      cancel-in-progress: false # never stop an apply half-way
+    outputs:
+      image_tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - id: tag
+        run: echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_APPLY_DEV }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true # public repo: keep the account ID out of logs
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+
+      - name: Build and push the image (once per commit)
+        env:
+          REPO: ${{ steps.ecr.outputs.registry }}/slo-service
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if aws ecr describe-images --repository-name slo-service --image-ids imageTag="$TAG" >/dev/null 2>&1; then
+            echo "image $TAG already exists"
+          else
+            docker build -t "$REPO:$TAG" app
+            docker push "$REPO:$TAG"
+          fi
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform apply
+        working-directory: envs/dev
+        env:
+          TF_VAR_image_tag: ${{ steps.tag.outputs.tag }}
+          TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+        run: |
+          sed "s/slo-service-tfstate-REPLACE_ME/${{ vars.TF_STATE_BUCKET }}/" backend.hcl.example > backend.hcl
+          terraform init -backend-config=backend.hcl
+          terraform apply -auto-approve -lock-timeout=5m
+
+      - name: Smoke test
+        working-directory: envs/dev
+        run: |
+          url=$(terraform output -raw service_url)
+          curl --fail --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors "$url/"
+
+  deploy-prod:
+    needs: deploy-dev
+    runs-on: ubuntu-24.04
+    # Required reviewers on the prod environment make this job wait for approval.
+    environment: prod
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: apply-prod
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_APPLY_PROD }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true # public repo: keep the account ID out of logs
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      # The same image tag dev just ran. Nothing is rebuilt.
+      - name: terraform apply
+        working-directory: envs/prod
+        env:
+          TF_VAR_image_tag: ${{ needs.deploy-dev.outputs.image_tag }}
+          TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+        run: |
+          sed "s/slo-service-tfstate-REPLACE_ME/${{ vars.TF_STATE_BUCKET }}/" backend.hcl.example > backend.hcl
+          terraform init -backend-config=backend.hcl
+          terraform apply -auto-approve -lock-timeout=5m

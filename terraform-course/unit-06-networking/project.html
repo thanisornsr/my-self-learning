@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 6 · Project: The network</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/vpc" target="_blank">aws_vpc ↗</a>
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/subnet" target="_blank">aws_subnet ↗</a>
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/default_security_group" target="_blank">aws_default_security_group ↗</a>
+  <a href="https://adr.github.io/" target="_blank">ADRs ↗</a>
+</header>
+<main>
+  <h1>Unit 6 · Project: The network</h1>
+  <p class="subtitle">Build the VPC, subnets, routing and security groups in <code>envs/dev/network.tf</code>, grow and shrink it by one variable, and write the decision record for skipping the NAT gateway.</p>
+
+  <div class="objectives">
+    <strong>Deliverables:</strong> <code>envs/dev/network.tf</code>, a <code>container_port</code> variable, <code>vpc_id</code> and <code>public_subnet_ids</code> outputs, <code>docs/decisions/0002-public-subnets-no-nat.md</code>.<br>
+    <strong>Compare with:</strong> <code>unit-06-networking/solution/</code>.<br>
+    <strong>Time:</strong> about 2.5 hours. <strong>Cost:</strong> nothing. VPCs, subnets, route tables, gateways and security groups are free.
+  </div>
+
+  <h2>Lab</h2>
+  <div class="steps">
+    <div class="step">
+      <h3>VPC, gateway, subnets, routes</h3>
+      <p>In <code>network.tf</code>, from section 2 of the lesson and the registry pages:</p>
+      <ul>
+        <li><code>aws_vpc.main</code> with <code>var.vpc_cidr</code> and DNS support and hostnames enabled (the load balancer and ECS need DNS names to resolve inside the VPC).</li>
+        <li><code>aws_internet_gateway.main</code>.</li>
+        <li><code>aws_subnet.public</code> with <code>for_each = local.public_subnets</code>, <code>map_public_ip_on_launch = false</code>, a <code>Name</code> tag including the zone.</li>
+        <li><code>aws_route_table.public</code>, a separate <code>aws_route</code> for <code>0.0.0.0/0</code> to the gateway, and <code>aws_route_table_association.public</code> with <code>for_each = aws_subnet.public</code>.</li>
+        <li><code>aws_default_security_group.default</code> with no rules.</li>
+      </ul>
+    </div>
+    <div class="step">
+      <h3>Security groups</h3>
+      <p>Add <code>variable "container_port"</code> (number, default 8080). Then two groups, <code>alb</code> and <code>tasks</code>, and four rule resources: HTTP 80 in to the ALB from anywhere; ALB out to the tasks' group on the container port; tasks in from the ALB's group on the container port; tasks out HTTPS 443 to anywhere. Give every rule a <code>description</code>: it shows up in the console and in reviews.</p>
+    </div>
+    <div class="step">
+      <h3>Outputs, plan, apply</h3>
+      <p>Replace <code>public_subnet_plan</code> with <code>vpc_id</code> and <code>public_subnet_ids</code> (zone to ID, with a <code>for</code> expression).</p>
+<pre><code>cd envs/dev
+terraform plan -out=tfplan      <span class="c"># predict the count first</span>
+terraform apply tfplan
+terraform output public_subnet_ids</code></pre>
+      <p>Before applying, write down the number you expect to be added and compare. In the console (VPC section, Singapore), open the route table and check its routes: the <code>local</code> route you didn't write, and yours. Open the tasks' security group and check there's no egress rule other than 443.</p>
+    </div>
+    <div class="step">
+      <h3>Look at the graph</h3>
+<pre><code>terraform graph | grep -E 'aws_(vpc|subnet|route|security)' | head -30</code></pre>
+      <p>Find the edges from the rule resources to both groups. Explain to yourself why the two groups referring to each other isn't a cycle.</p>
+    </div>
+    <div class="step">
+      <h3>Grow and shrink</h3>
+<pre><code>terraform plan -var az_count=3        <span class="c"># expect 2 to add</span>
+terraform apply -var az_count=3
+terraform plan                        <span class="c"># back to the default 2: expect 2 to destroy</span>
+terraform apply</code></pre>
+      <p>Check that the subnets in zones a and b kept their IDs throughout (<code>terraform output public_subnet_ids</code> before and after).</p>
+    </div>
+    <div class="step">
+      <h3>Break a rule, find it</h3>
+      <p>In the console, add an inbound rule to the tasks' group: TCP 8080 from <code>0.0.0.0/0</code>. Run <code>terraform plan</code>. Does Terraform see it? (Rules added by hand aren't in state and no resource of yours owns them, so it doesn't.) Find it with the CLI instead:</p>
+<pre><code>aws ec2 describe-security-group-rules \
+  --filters Name=group-id,Values=&lt;tasks-sg-id&gt; \
+  --query 'SecurityGroupRules[?!IsEgress].[CidrIpv4,FromPort,ReferencedGroupInfo.GroupId]' --output table</code></pre>
+      <p>Delete it in the console. Lesson: per-rule resources detect drift on rules they own, not on rules someone adds next to them. That's one reason to restrict who can change security groups by hand.</p>
+    </div>
+    <div class="step">
+      <h3>Write ADR 0002</h3>
+      <p>Context, decision, consequences, in under 300 words: why no NAT gateway, what the exposure is, what compensates, and what you'd change with a real budget. Write it for a reviewer who believes every task belongs in a private subnet.</p>
+    </div>
+    <div class="step">
+      <h3>Destroy, commit</h3>
+<pre><code>terraform destroy &amp;&amp; rm tfplan
+cd ../.. &amp;&amp; git add -A &amp;&amp; git commit -m "Network: VPC, public subnets, security groups; ADR 2"</code></pre>
+    </div>
+  </div>
+
+  <h2>Interview drill</h2>
+  <div class="callout drill">
+    <strong>Defend the design, 10 minutes</strong>
+    The interviewer looks at your repo: "Your Fargate tasks have public IPs. That would fail our security review. Why did you do that, and what would you do here?" Answer, then handle the two follow-ups: "What does a NAT gateway cost, roughly?" and "Name one way to keep tasks private and still avoid NAT gateway data charges for image pulls."
+  </div>
+  <table class="rubric">
+    <tr><th>Score yourself</th><th>0</th><th>1</th><th>2</th></tr>
+    <tr><td>Reason</td><td>"It was easier"</td><td>"Cost"</td><td>Cost constraint stated with numbers (hourly per gateway, per AZ, versus a $10 budget), written down as an ADR</td></tr>
+    <tr><td>Risk</td><td>Denied there's risk</td><td>"Security groups protect it"</td><td>Named the exact risk: one wrong rule exposes tasks directly; named the controls (SG-to-SG rules, egress 443 only, scanner in CI, no SSH)</td></tr>
+    <tr><td>At work</td><td>"Same as here"</td><td>"Private subnets"</td><td>Private subnets with NAT per AZ, or VPC endpoints (S3 gateway endpoint free; ECR, Logs interface endpoints); one module input changes</td></tr>
+    <tr><td>Tone</td><td>Defensive</td><td>Neutral</td><td>Agreed with the concern, showed it was a conscious, reversible trade-off</td></tr>
+  </table>
+  <p>7 to 8: ready. 4 to 6: re-read section 3. Under 4: rewrite ADR 2 first, then retry.</p>
+  <details class="answer"><summary>Model answer</summary>
+    <p>"That's a fair concern, and in your environment I'd put them in private subnets. This project had a hard budget of ten dollars a month and zero when idle. A NAT gateway is billed every hour it exists plus per gigabyte, and for zone failure tolerance you want one per zone, so two gateways alone would be several times the budget. It's in ADR 2 in the repo.</p>
+    <p>So the tasks are in public subnets with public IPs, and the security groups are the barrier: the task group accepts only the container port, only from the load balancer's group, and egress is HTTPS only. There's no SSH. CI runs checkov, which fails on rules like SSH or HTTP open to the world, and the one exception, the load balancer's port 80, is documented in the code. The risk I accept is that one wrong rule exposes a task directly, which a private subnet would prevent regardless of rules.</p>
+    <p>Here I'd use private subnets. To cut NAT data charges I'd add VPC endpoints: the S3 gateway endpoint is free and ECR stores image layers in S3, plus interface endpoints for the ECR API and CloudWatch Logs. In my code that's new subnets, the endpoints, and <code>assign_public_ip = false</code> on the service; the service module doesn't otherwise change."</p>
+  </details>
+
+  <h2>Done when</h2>
+  <ul class="checklist" data-unit="6">
+    <li>The network applied; you predicted the resource count before the plan.</li>
+    <li>Security groups refer to each other; the tasks' group has only 8080 from the ALB in and 443 out.</li>
+    <li>Going to three zones and back added and removed exactly one subnet and one association; existing subnet IDs didn't change.</li>
+    <li>You found a hand-added rule with the CLI and know why plan didn't show it.</li>
+    <li>ADR 2 is written; everything is destroyed and committed.</li>
+    <li>You did the drill and scored yourself.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="quiz.html">← Quiz</a>
+    <a class="btn" href="../unit-07-deploy-service/lesson.html">Unit 7: Deploy the service →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+</body>
+</html>

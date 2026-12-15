@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 2 · Quiz</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Unit 2 · Quiz</h1>
+  <p class="subtitle">Answer each question and press <strong>Check answer</strong>. Aim for 80% or more.</p>
+  <div id="quiz"></div>
+  <div class="next">
+    <a class="btn ghost" href="lesson.html">← Lesson</a>
+    <a class="btn" href="project.html">Project →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>
+renderQuiz({
+  unit: 2,
+  questions: [
+    {
+      q: "Which of these should you do with the root user of your account?",
+      options: [
+        "Turn on MFA",
+        "Create access keys for the CLI",
+        "Use it for daily work, since it can do everything",
+        "Keep it for the few tasks only root can do",
+      ],
+      answer: [0, 3],
+      explain: "Root can't be restricted by IAM. Protect it with MFA, give it no access keys, and work through roles instead.",
+    },
+    {
+      q: "A role has a policy that allows <code>s3:*</code> on every bucket. Another policy attached to the same role denies <code>s3:DeleteBucket</code>. Can the role delete a bucket?",
+      options: [
+        "Yes, the Allow is broader",
+        "No, an explicit Deny always wins",
+        "Yes, the policy attached first wins",
+        "Only if the bucket policy also allows it",
+      ],
+      answer: [1],
+      explain: "Explicit deny beats any allow, wherever it appears. That's how guard rails work.",
+    },
+    {
+      q: "No policy mentions <code>ec2:RunInstances</code> for a role. What happens when the role calls it?",
+      options: ["Allowed, since nothing denies it", "Denied, by default", "Allowed in the role's own region only", "It depends on the account's settings"],
+      answer: [1],
+      explain: "IAM starts from default deny. Something has to allow an action explicitly.",
+    },
+    {
+      q: "What is the main security advantage of IAM Identity Center over an IAM user with an access key?",
+      options: [
+        "Identity Center users can't be given admin rights",
+        "The CLI gets role credentials that expire, so a leaked credential stops working within hours",
+        "It encrypts the access key on disk",
+        "It removes the need for MFA",
+      ],
+      answer: [1],
+      explain: "An IAM user's access key works until someone deletes it. Identity Center sessions expire, and logging in again needs your password and MFA.",
+    },
+    {
+      q: "You've run <code>aws sso login --profile tf-labs</code>. What is the simplest correct way to let Terraform use those credentials?",
+      options: [
+        "Put <code>access_key</code> and <code>secret_key</code> in the provider block",
+        "<code>export AWS_PROFILE=tf-labs</code> before running Terraform",
+        "Copy the credentials into <code>terraform.tfvars</code>",
+        "Terraform can't use SSO credentials",
+      ],
+      answer: [1],
+      explain: "The AWS provider uses the same credential lookup as the CLI, including SSO profiles. Credentials in code or tfvars end up in git sooner or later.",
+    },
+    {
+      q: "What does a role's trust policy decide?",
+      options: [
+        "What the role is allowed to do",
+        "Who is allowed to assume the role",
+        "Which region the role works in",
+        "How long the role's credentials last",
+      ],
+      answer: [1],
+      explain: "Permissions policies say what the role can do. The trust policy, a resource-based policy on the role, says which principals may assume it. Units 7 and 10 write trust policies for ECS and GitHub.",
+    },
+    {
+      q: "Why must an application load balancer have subnets in at least two availability zones?",
+      options: [
+        "Each zone has a separate price",
+        "So it keeps working if one zone fails; AWS requires it for this load balancer type",
+        "One zone can only hold one subnet",
+        "To use two regions at once",
+      ],
+      answer: [1],
+      explain: "Zones are separate data centres. Requiring two is AWS's way of making the load balancer itself survive a zone failure.",
+    },
+    {
+      q: "Your monthly budget is 10 USD with an alert at 100% of actual spend. On day 12 you've spent 11 USD. What does AWS do?",
+      options: [
+        "Stops all your resources",
+        "Emails you; billing continues",
+        "Blocks new resources until next month",
+        "Deletes the most expensive resource",
+      ],
+      answer: [1],
+      explain: "A budget is an alarm, not a cap. That's why every lab ends with destroy, and why Unit 10 adds a nightly teardown.",
+    },
+    {
+      q: "Which of these services are global rather than regional?",
+      options: ["IAM", "ECS", "AWS Budgets", "Application load balancers"],
+      answer: [0, 2],
+      explain: "IAM and Budgets aren't tied to a region, so their ARNs have an empty region field. ECS and load balancers exist per region.",
+    },
+  ],
+}, document.getElementById("quiz"))
+</script>
+</body>
+</html>

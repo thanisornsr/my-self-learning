@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 5 · State</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://developer.hashicorp.com/terraform/language/state" target="_blank">State ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/language/backend/s3" target="_blank">S3 backend ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/language/import" target="_blank">import blocks ↗</a>
+  <a href="https://developer.hashicorp.com/terraform/language/modules/develop/refactoring" target="_blank">moved and removed ↗</a>
+</header>
+<main>
+  <h1>Unit 5 · State</h1>
+  <p class="subtitle">State is the part of Terraform that causes real incidents: two people applying at once, a laptop with the only copy, a password sitting in a JSON file. This unit moves state to a versioned, encrypted, locked S3 bucket, and teaches the operations you'll need when code and reality disagree: import, move, remove, and refresh.</p>
+
+  <div class="objectives">
+    <strong>By the end of this unit you can:</strong>
+    <ul>
+      <li>Say what state holds, and the three ways it hurts you: secrets in plain text, lost state, concurrent writes.</li>
+      <li>Set up an S3 backend with versioning, encryption and native S3 locking, including the bootstrap problem of where the state bucket's own state lives.</li>
+      <li>Bring an existing resource under Terraform with an <code>import</code> block.</li>
+      <li>Rename and refactor without destroying anything, using <code>moved</code>; stop managing something without deleting it, using <code>removed</code>.</li>
+      <li>Detect and handle drift with a refresh-only plan, and inspect state from the CLI.</li>
+    </ul>
+  </div>
+
+  <h2>1. What state holds</h2>
+  <p>You looked inside <code>terraform.tfstate</code> in Unit 3. It's JSON with:</p>
+  <ul>
+    <li>For every managed resource: its address, the provider, and <strong>every attribute</strong> the provider read back, including IDs, ARNs, and any secret that was an argument or attribute (a database password, a generated token).</li>
+    <li>Output values, sensitive or not.</li>
+    <li>Dependencies between resources, so destroy order still works after you delete the code.</li>
+    <li><code>serial</code>, a counter that goes up on every write, and <code>lineage</code>, a random ID created with the state. Together they stop Terraform overwriting a newer state with an older one, or one state with an unrelated one.</li>
+  </ul>
+  <p>Three things go wrong with it:</p>
+  <table>
+    <tr><th>Problem</th><th>What happens</th><th>Fix</th></tr>
+    <tr><td><strong>Secrets</strong></td><td>Anyone who can read state can read every secret Terraform ever handled. <code>sensitive</code> doesn't change that.</td><td>Encrypt at rest, restrict who can read the bucket, keep secrets out of state where possible (Unit 12).</td></tr>
+    <tr><td><strong>Loss</strong></td><td>State on one laptop dies with the laptop. The infrastructure keeps running, but Terraform no longer knows it owns it: the next apply tries to create everything again.</td><td>Remote state in a durable store, with versioning so a bad write can be rolled back.</td></tr>
+    <tr><td><strong>Concurrent writes</strong></td><td>Two applies at once both read serial 41, both write serial 42, and one silently loses the other's changes.</td><td>A lock: only one operation that writes state may run at a time.</td></tr>
+  </table>
+
+  <h2>2. The S3 backend</h2>
+  <p>A <strong>backend</strong> is where Terraform stores state and how it locks it. The <strong>S3 backend</strong> stores the state as an object in an <strong>S3 bucket</strong>. (S3, Simple Storage Service, is AWS's object store: buckets hold objects addressed by a key, which looks like a file path.)</p>
+<pre><code><span class="c"># envs/dev/backend.tf</span>
+<span class="k">terraform</span> {
+  backend <span class="s">"s3"</span> {}       <span class="c"># partial configuration: the rest comes from backend.hcl</span>
+}
+
+<span class="c"># envs/dev/backend.hcl (git-ignored; backend.hcl.example is committed)</span>
+bucket       = <span class="s">"slo-service-tfstate-20261215abcdef"</span>
+key          = <span class="s">"envs/dev/terraform.tfstate"</span>
+region       = <span class="s">"ap-southeast-1"</span>
+encrypt      = <span class="k">true</span>
+use_lockfile = <span class="k">true</span></code></pre>
+<pre><code>terraform init -backend-config=backend.hcl</code></pre>
+  <p>Backend blocks can't use variables or locals, because Terraform needs the backend before it evaluates anything else. Hence <strong>partial configuration</strong>: leave values out of the block and pass them to <code>init</code>. Here the bucket name stays out of git.</p>
+  <p>Each root module gets its own <strong>key</strong> in the same bucket: <code>bootstrap/terraform.tfstate</code>, <code>envs/dev/terraform.tfstate</code>, <code>envs/prod/terraform.tfstate</code>. One state per root module is the rule; a state is also the <em>blast radius</em> of a mistake, which is why dev and prod never share one (Unit 9).</p>
+  <p>The bucket itself, in <code>bootstrap/state.tf</code>:</p>
+  <ul>
+    <li><strong>Versioning</strong>: every write keeps the previous version, so you can roll back a corrupted state by restoring an older object version. A lifecycle rule deletes old versions after 90 days.</li>
+    <li><strong>Encryption</strong> at rest (server-side encryption), and <code>encrypt = true</code> in the backend.</li>
+    <li><strong>Public access block</strong>: four settings that make it impossible to make the bucket public by mistake.</li>
+    <li>A <strong>bucket policy</strong> that denies any request not using TLS.</li>
+    <li><code>lifecycle { prevent_destroy = true }</code>: a Terraform meta-argument that makes any plan destroying this resource fail. Use it for the few things whose loss is a disaster.</li>
+    <li><code>bucket_prefix</code> instead of <code>bucket</code>: S3 bucket names are global across all AWS accounts, so AWS appends a unique suffix.</li>
+  </ul>
+
+  <h2>3. Locking</h2>
+  <p>With <code>use_lockfile = true</code>, before any operation that may write state, Terraform creates an object next to the state (<code>envs/dev/terraform.tfstate.tflock</code>) using an S3 conditional write that fails if the object already exists. Whoever creates it holds the lock; it's deleted when the operation ends. A second <code>apply</code> meanwhile fails with "Error acquiring the state lock" and the holder's details, or waits up to <code>-lock-timeout=5m</code>.</p>
+  <p>This is <strong>native S3 locking</strong>, added in Terraform 1.10. Before that, the S3 backend locked with a separate DynamoDB table (<code>dynamodb_table</code>). You'll see that in most existing repos; it still works but is deprecated, and new setups don't need the table.</p>
+  <p>If an apply is killed (laptop closed, CI runner died), the lock can stay behind. <code>terraform force-unlock &lt;LOCK_ID&gt;</code> removes it. Only do that after confirming nothing is still running, or you've reintroduced the concurrent-write problem.</p>
+
+  <h2>4. The bootstrap problem</h2>
+  <p>The state bucket is itself infrastructure, and you want it in Terraform. But Terraform needs the bucket to store the state of the configuration that creates the bucket. The standard way out:</p>
+  <ol>
+    <li>Write <code>bootstrap/</code> with the backend block commented out. Apply: state is local.</li>
+    <li>Put the new bucket's name in <code>bootstrap/backend.hcl</code>, uncomment the backend block.</li>
+    <li><code>terraform init -migrate-state -backend-config=backend.hcl</code>. Terraform copies the local state into the bucket and from then on uses it. Delete the local file.</li>
+  </ol>
+  <p>Some teams create the bucket by hand or with a script instead. Either way, the bootstrap folder is applied rarely, by a person, never by CI.</p>
+
+  <h2>5. Import: adopting what already exists</h2>
+  <p>The budget you made with the CLI in Unit 2 exists in AWS but not in state. If you just write a <code>resource "aws_budgets_budget"</code> block, Terraform will try to create a second budget with the same name and fail. An <strong>import block</strong> tells Terraform the resource exists and what its ID is:</p>
+<pre><code><span class="k">data</span> <span class="s">"aws_caller_identity"</span> <span class="s">"current"</span> {}
+
+<span class="k">import</span> {
+  to = aws_budgets_budget.monthly
+  id = <span class="s">"${data.aws_caller_identity.current.account_id}:monthly-budget"</span>
+}
+
+<span class="k">resource</span> <span class="s">"aws_budgets_budget"</span> <span class="s">"monthly"</span> {
+  name = <span class="s">"monthly-budget"</span>
+  ...
+}</code></pre>
+  <p>The plan then shows <em>1 to import</em>, plus any update needed to make the real object match your block. Read that part carefully: differences mean your code doesn't describe what exists. Either change the code to match, or accept the update knowingly. After the apply, the import block has done its job and can be deleted.</p>
+  <p>The ID format differs per resource type; it's at the bottom of each resource's page in the provider docs ("Import" section). For the budget it's <code>account_id:budget_name</code>.</p>
+  <p>Writing the resource block by hand for a big existing resource is tedious. <code>terraform plan -generate-config-out=generated.tf</code> writes a first draft from the real object for every import block without a matching resource. Treat the draft as a starting point: it includes every attribute, many of them defaults you'd delete.</p>
+  <p>The older way, <code>terraform import ADDRESS ID</code> on the command line, changes state immediately with no plan and no review. Prefer import blocks: they go through a pull request like any other change.</p>
+
+  <h2>6. Refactoring: moved and removed</h2>
+  <p>State is keyed by address. Change an address (rename a resource, put it in a module, switch from <code>count</code> to <code>for_each</code>) and Terraform sees one resource disappear and another appear: destroy and create. A <strong><code>moved</code> block</strong> says they're the same object:</p>
+<pre><code><span class="k">moved</span> {
+  from = aws_ecr_lifecycle_policy.app
+  to   = aws_ecr_lifecycle_policy.keep_recent
+}</code></pre>
+  <p>The plan shows "has moved to" and no destroy. Moved blocks are code: reviewed, applied by CI, and they work for every environment that applies them. Keep them until every state that needs them has been applied; Unit 8 uses more than twenty of them at once.</p>
+  <p>A <strong><code>removed</code> block</strong> (Terraform 1.7+) is the opposite case: stop managing something without destroying it, for example when handing a resource to another team's configuration.</p>
+<pre><code><span class="k">removed</span> {
+  from = aws_s3_bucket.legacy_logs
+  lifecycle {
+    destroy = <span class="k">false</span>        <span class="c"># forget it, leave it running</span>
+  }
+}</code></pre>
+  <p>Without it, deleting the resource block from your code means destroying the object.</p>
+  <p>The CLI commands <code>terraform state mv</code> and <code>terraform state rm</code> do the same things directly on the state, with no plan. They're the last resort, for repairs, run by a person who has just made a backup with <code>terraform state pull &gt; backup.tfstate</code>.</p>
+
+  <h2>7. Drift and refresh</h2>
+  <p>Every plan refreshes first: it reads each object from AWS and plans against reality. Two flags change that:</p>
+  <ul>
+    <li><code>terraform plan -refresh-only</code> shows only what changed outside Terraform, without proposing to change anything. <code>terraform apply -refresh-only</code> writes those real values into state, accepting the drift. Use it when the hand change was right and you'll update the code next.</li>
+    <li><code>terraform plan -refresh=false</code> skips reading AWS. Faster on large states, but the plan may be wrong. Avoid it except for debugging.</li>
+  </ul>
+  <p>And one for broken objects: <code>terraform apply -replace=aws_ecs_service.app</code> forces a replacement of one resource even though its arguments haven't changed. It replaced the old <code>terraform taint</code>.</p>
+
+  <h2>8. Reading state</h2>
+<pre><code>terraform state list                       <span class="c"># every address</span>
+terraform state show module.service.aws_lb.main
+terraform show -json | jq '.values.root_module.resources | length'
+terraform state pull &gt; /tmp/backup.tfstate   <span class="c"># raw copy, for backups before repairs</span></code></pre>
+  <p>There's also a <code>terraform_remote_state</code> data source that lets one configuration read another's outputs. It needs read access to the <em>whole</em> other state, secrets included. Unit 9 uses a plain data source lookup by name instead.</p>
+
+  <div class="callout team">
+    <strong>What they mean when they say…</strong>
+    <dl>
+      <dt>State is locked.</dt>
+      <dd>Someone, or a CI job, is running. Wait, find out who; force-unlock only if you're sure the holder is dead.</dd>
+      <dt>It's not in state.</dt>
+      <dd>The resource exists in AWS but Terraform doesn't manage it. Import it, or accept that it's outside Terraform.</dd>
+      <dt>Just state rm it.</dt>
+      <dd>Be careful: that's an unreviewed change. Prefer a <code>removed</code> block, and back up state first if you must use the CLI.</dd>
+      <dt>Do a refresh-only apply.</dt>
+      <dd>Accept real-world changes into state without changing infrastructure.</dd>
+      <dt>Separate state per environment.</dt>
+      <dd>A mistake or a corrupted state in dev can't affect prod.</dd>
+      <dt>Who has access to the state bucket?</dt>
+      <dd>It's a security question: state readers can read every secret Terraform touched.</dd>
+    </dl>
+  </div>
+
+  <h2>Summary</h2>
+  <ul>
+    <li>State maps addresses to real objects and holds every attribute, secrets included. Protect it like a secret.</li>
+    <li>S3 backend: versioned, encrypted, private bucket; one key per root module; partial configuration in <code>backend.hcl</code>; <code>use_lockfile = true</code> for locking.</li>
+    <li>Bootstrap the bucket with local state, then <code>init -migrate-state</code>.</li>
+    <li><code>import</code> adopts, <code>moved</code> renames, <code>removed</code> forgets. All are code and go through review; <code>state mv/rm</code> are emergency tools.</li>
+    <li><code>-refresh-only</code> shows or accepts drift; <code>-replace</code> forces one replacement.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="../unit-04-language/project.html">← Unit 4</a>
+    <a class="btn" href="quiz.html">Quiz →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>trackLesson(5)</script>
+</body>
+</html>

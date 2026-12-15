@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unit 7 · Deploy the service</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/Welcome.html" target="_blank">Amazon ECS guide ↗</a>
+  <a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html" target="_blank">Task execution role ↗</a>
+  <a href="https://docs.aws.amazon.com/elasticloadbalancing/latest/application/introduction.html" target="_blank">Application Load Balancers ↗</a>
+  <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ecs_service" target="_blank">aws_ecs_service ↗</a>
+</header>
+<main>
+  <h1>Unit 7 · Deploy the service</h1>
+  <p class="subtitle">The biggest unit: a Go service built into an image, pushed to ECR, run on ECS Fargate behind an application load balancer, with IAM roles, health checks, logs and automatic rollback. About twenty resources, and the first time this project costs money by the hour.</p>
+
+  <div class="objectives">
+    <strong>By the end of this unit you can:</strong>
+    <ul>
+      <li>Explain ECS clusters, task definitions, tasks and services, and what Fargate removes.</li>
+      <li>Write an IAM role with a trust policy, and explain the difference between the execution role and the task role.</li>
+      <li>Wire an application load balancer, a target group with health checks, and a listener to an ECS service.</li>
+      <li>Explain how a deploy rolls out, what the circuit breaker does, and why <code>apply</code> waits for steady state.</li>
+      <li>Solve the "registry must exist before the image" ordering problem, and know why <code>-target</code> is a tool for exceptions.</li>
+    </ul>
+  </div>
+
+  <h2>1. ECS and Fargate</h2>
+  <p><strong>Amazon ECS</strong> (Elastic Container Service) is AWS's container orchestrator. Its objects:</p>
+  <table>
+    <tr><th>ECS</th><th>What it is</th><th>Nearest Kubernetes idea</th></tr>
+    <tr><td><strong>Cluster</strong></td><td>A named grouping of services and tasks. With Fargate it's only a namespace; no machines.</td><td>Cluster or namespace</td></tr>
+    <tr><td><strong>Task definition</strong></td><td>A versioned JSON spec: containers, image, CPU and memory, ports, environment, log settings, IAM roles. Every change creates a new <em>revision</em> (<code>slo-service-dev:7</code>); old revisions stay.</td><td>Pod template</td></tr>
+    <tr><td><strong>Task</strong></td><td>A running copy of a task definition: one or more containers together.</td><td>Pod</td></tr>
+    <tr><td><strong>Service</strong></td><td>Keeps N tasks of a task definition running, replaces failed ones, registers them with a load balancer, and rolls out new revisions.</td><td>Deployment plus Service</td></tr>
+  </table>
+  <p><strong>Fargate</strong> is the <em>launch type</em> where AWS runs each task on capacity you never see. You pick CPU and memory per task and pay per second while it runs. The alternative launch type runs tasks on EC2 machines you manage. Fargate costs more per CPU-hour and nothing when no task is running, which is what a $0-idle project needs.</p>
+  <p>Fargate tasks use the <strong><code>awsvpc</code> network mode</strong>: each task gets its own network interface in your subnet, with its own private IP and security groups. That's why the load balancer registers tasks by IP (<code>target_type = "ip"</code>) and why Unit 6's task security group applies per task.</p>
+  <p><strong>Graviton</strong> is AWS's ARM CPU. ARM64 Fargate is about 20% cheaper than x86, and your Mac builds ARM images natively. <code>runtime_platform { cpu_architecture = "ARM64" }</code> selects it; an x86 image on an ARM task fails at start with <code>exec format error</code>.</p>
+
+  <h2>2. IAM roles: who is allowed to be whom</h2>
+  <p>In Unit 2 you met IAM users and permission sets. Services get permissions through <strong>roles</strong>: an identity with no password or keys, which a trusted principal <em>assumes</em> to get temporary credentials. A role has two kinds of policy:</p>
+  <ul>
+    <li>The <strong>trust policy</strong> (<code>assume_role_policy</code>): who may assume the role. Here, the ECS tasks service principal <code>ecs-tasks.amazonaws.com</code>, only for tasks in this account (the <code>aws:SourceAccount</code> condition stops another account's ECS from using your role, the "confused deputy" problem).</li>
+    <li><strong>Permission policies</strong>: what the role may do once assumed. Attached as AWS-managed policies, customer-managed policies, or inline policies.</li>
+  </ul>
+<pre><code><span class="k">data</span> <span class="s">"aws_iam_policy_document"</span> <span class="s">"ecs_tasks_assume"</span> {
+  statement {
+    actions = [<span class="s">"sts:AssumeRole"</span>]
+    principals {
+      type        = <span class="s">"Service"</span>
+      identifiers = [<span class="s">"ecs-tasks.amazonaws.com"</span>]
+    }
+    condition {
+      test     = <span class="s">"StringEquals"</span>
+      variable = <span class="s">"aws:SourceAccount"</span>
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+  }
+}</code></pre>
+  <p><code>aws_iam_policy_document</code> is a data source that writes the JSON for you, with HCL syntax checking and references. Use it instead of heredoc JSON.</p>
+  <p>ECS uses two roles per task, and mixing them up is a classic interview question:</p>
+  <table>
+    <tr><th></th><th>Execution role</th><th>Task role</th></tr>
+    <tr><td>Used by</td><td>The ECS agent, before and around your container</td><td>Your code inside the container</td></tr>
+    <tr><td>For</td><td>Pulling the image from ECR, writing logs to CloudWatch, fetching secrets for the container's environment (Unit 12)</td><td>Whatever AWS APIs the application calls (S3, SQS…)</td></tr>
+    <tr><td>Here</td><td>AWS-managed <code>AmazonECSTaskExecutionRolePolicy</code> (Unit 12 replaces it with a tighter policy)</td><td>No policies: this service calls no AWS APIs</td></tr>
+  </table>
+  <p>Inside the container, the AWS SDKs find the task role's credentials automatically through an endpoint ECS provides. No keys in environment variables, ever.</p>
+
+  <h2>3. The load balancer</h2>
+  <p>An <strong>Application Load Balancer (ALB)</strong> is AWS's managed layer 7 (HTTP) load balancer. It has nodes in each subnet you give it, one public DNS name, and three parts in Terraform:</p>
+  <ul>
+    <li><strong><code>aws_lb</code></strong>: the load balancer itself, in the public subnets, with the ALB security group. <code>drop_invalid_header_fields</code> drops malformed headers instead of forwarding them.</li>
+    <li><strong><code>aws_lb_target_group</code></strong>: a set of targets (here, task IPs on port 8080) plus a <strong>health check</strong>. The ALB sends <code>GET /healthz</code> every 15 seconds; 2 successes make a target healthy, 3 failures unhealthy, and traffic goes only to healthy targets.</li>
+    <li><strong><code>aws_lb_listener</code></strong>: a port and protocol on the ALB (80, HTTP) with a default action: forward to the target group.</li>
+  </ul>
+  <p><strong>Deregistration delay</strong> is how long a target that's being removed keeps getting in-flight requests before the ALB drops it. Default 300 seconds, which makes every deploy and destroy wait five minutes. Here 30: requests to this service take milliseconds.</p>
+  <p>Only HTTP: HTTPS needs a certificate from <strong>ACM</strong> (AWS Certificate Manager, free certificates), and ACM certificates need a domain name you control. ADR 0003 records this and what it would take: a hosted zone in Route 53 (AWS's DNS service), an <code>aws_acm_certificate</code> with DNS validation, a 443 listener, and port 80 redirecting to 443.</p>
+
+  <h2>4. Logs</h2>
+  <p><strong>CloudWatch Logs</strong> stores log lines in <strong>log groups</strong> (one per service here, <code>/ecs/slo-service-dev</code>), each made of <strong>log streams</strong> (one per task). The task definition's <code>awslogs</code> log driver sends the container's stdout and stderr there. The service writes one JSON line per request with Go's <code>log/slog</code>, so Unit 11 can query fields directly.</p>
+  <p>Create the log group in Terraform with <code>retention_in_days</code>. If ECS creates it, it's kept forever, billed forever, and not destroyed with the rest.</p>
+
+  <h2>5. Task definition details that matter</h2>
+<pre><code>container_definitions = <span class="f">jsonencode</span>([{
+  name                   = <span class="s">"app"</span>
+  image                  = <span class="s">"${aws_ecr_repository.app.repository_url}:${var.image_tag}"</span>
+  essential              = <span class="k">true</span>
+  readonlyRootFilesystem = <span class="k">true</span>     <span class="c"># the binary can't be modified at run time</span>
+  stopTimeout            = 30       <span class="c"># seconds between SIGTERM and SIGKILL</span>
+  portMappings = [{ containerPort = var.container_port, protocol = <span class="s">"tcp"</span> }]
+  environment  = [{ name = <span class="s">"FAIL_RATE"</span>, value = <span class="f">tostring</span>(var.fail_rate) }, ...]
+  logConfiguration = { logDriver = <span class="s">"awslogs"</span>, options = { ... } }
+}])</code></pre>
+  <ul>
+    <li><code>container_definitions</code> is a JSON string in ECS's own format, with camelCase keys. Terraform doesn't check its contents at validate time; ECS rejects mistakes at apply. Check field names against the ECS task definition parameters page.</li>
+    <li>Environment values must be strings, hence <code>tostring</code>.</li>
+    <li><code>image_tag</code> is a variable with no default: the git commit of the image to run. Changing it creates a new revision and a deploy.</li>
+    <li>Graceful shutdown is a chain: the ALB stops sending new requests (deregistration, 30 s), ECS sends SIGTERM, the Go server stops accepting and finishes in-flight requests (up to 20 s), and ECS sends SIGKILL after <code>stopTimeout</code>.</li>
+  </ul>
+
+  <h2>6. The service and deployments</h2>
+  <p>When the task definition changes, the ECS service does a <strong>rolling update</strong>: starts new tasks, waits until they're healthy in the target group, then stops old ones. By default it may run up to 200% of the desired count during a deploy and never drops below 100%.</p>
+  <ul>
+    <li><code>health_check_grace_period_seconds = 30</code>: ignore failing load balancer health checks for the first 30 seconds of a task's life, so a slow start doesn't get it killed.</li>
+    <li><strong>Deployment circuit breaker</strong> with <code>rollback = true</code>: if new tasks keep failing to start or to become healthy, ECS stops the deploy and goes back to the last revision that worked. Without it, a bad image loops forever, starting and stopping tasks.</li>
+    <li><code>wait_for_steady_state = true</code>: a Terraform provider argument (not an ECS setting) that makes apply wait until the deployment finishes. A deploy that rolls back then fails the apply, which in CI turns the pipeline red. Without it, apply succeeds the moment ECS accepts the new revision.</li>
+    <li><code>depends_on = [aws_lb_listener.http]</code>: the service refers to the target group, but ECS also needs the target group attached to a load balancer, through the listener, which the service never references. This is the hidden dependency from Unit 3 that needs <code>depends_on</code>.</li>
+  </ul>
+
+  <h2>7. The image ordering problem</h2>
+  <p>The task definition needs an image in ECR; you can't push an image until the repository exists; and both are in the same configuration. A single <code>apply</code> from scratch would create the service with an image that isn't there, and the circuit breaker would roll it back.</p>
+  <p>In this unit the Makefile breaks the loop with <code>-target</code>:</p>
+<pre><code>terraform apply -target=aws_ecr_repository.app -target=aws_ecr_lifecycle_policy.keep_recent
+make image        <span class="c"># docker build --platform linux/arm64, push with the commit tag</span>
+terraform apply   <span class="c"># everything else</span></code></pre>
+  <p><code>-target</code> plans only the named resources and what they depend on. Terraform warns every time you use it, because a partial apply leaves the configuration half-applied. It's for exceptions like this one and for recovering from errors, never routine use. Unit 9 removes the need: the registry moves to <code>bootstrap/</code>, applied once, and environments only read it.</p>
+
+  <h2>8. If this were Kubernetes</h2>
+  <p>On EKS (AWS's managed Kubernetes) the same Terraform would create the cluster, node groups, IAM roles for service accounts, and the load balancer controller, and the app itself would usually be deployed by Helm or a GitOps tool rather than by Terraform. The split matters: Terraform is good at long-lived infrastructure and weak at frequently changing workloads, which is why many teams use it for "the platform" and something else for "what runs on it". In this project the service is simple enough that Terraform deploys it directly, and Unit 10 makes every merge a deploy.</p>
+
+  <div class="callout team">
+    <strong>What they mean when they say…</strong>
+    <dl>
+      <dt>Execution role or task role?</dt>
+      <dd>Is the AccessDenied from ECS pulling the image or writing logs (execution), or from your code calling AWS (task)?</dd>
+      <dt>The deploy is flapping.</dt>
+      <dd>New tasks start and get killed repeatedly: failing health checks, wrong port, or a crash. Look at stopped tasks' "stopped reason" and the logs.</dd>
+      <dt>Targets are unhealthy.</dt>
+      <dd>The ALB's health check fails: wrong path or port, security group not allowing the ALB, or the app slow to start.</dd>
+      <dt>It rolled back.</dt>
+      <dd>The circuit breaker stopped a bad deploy and restored the last working revision.</dd>
+      <dt>Pin the image by tag, not latest.</dt>
+      <dd>Every deploy names an exact, immutable image, so you know what's running and can roll back.</dd>
+      <dt>Don't -target in prod.</dt>
+      <dd>Partial applies leave state and code out of step. Fix the design instead.</dd>
+    </dl>
+  </div>
+
+  <h2>Summary</h2>
+  <ul>
+    <li>ECS: cluster, task definition (versioned spec), task (running copy), service (keeps N running, rolls out changes). Fargate runs tasks without machines.</li>
+    <li>Roles: trust policy says who assumes, permission policies say what's allowed. Execution role for ECS itself, task role for your code.</li>
+    <li>ALB, target group with a health check, listener. Short deregistration delay; HTTP only until there's a domain.</li>
+    <li>Rolling deploys with a circuit breaker; <code>wait_for_steady_state</code> makes apply fail when the deploy fails; <code>depends_on</code> for the listener.</li>
+    <li>Log groups in Terraform with retention. <code>-target</code> only to break the registry-image loop, removed in Unit 9.</li>
+  </ul>
+
+  <div class="next">
+    <a class="btn ghost" href="../unit-06-networking/project.html">← Unit 6</a>
+    <a class="btn" href="quiz.html">Quiz →</a>
+  </div>
+</main>
+<script src="../assets/units.js"></script>
+<script src="../assets/course.js"></script>
+<script>trackLesson(7)</script>
+</body>
+</html>
